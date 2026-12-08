@@ -58,6 +58,53 @@ export const isMissingVerifier = (message: string): boolean =>
   MISSING_VERIFIER.test(String(message || ''));
 
 /**
+ * Firebase Auth could not be reached, or answered with a temporary server
+ * failure, while finishing sign-in with the custom token.
+ *
+ * By then the hub has already accepted the code and minted the token, which
+ * stays valid for an hour, so trying the same token again is safe and is what
+ * recovers a brief outage. Firebase reports these as its network, timeout or
+ * internal-error codes, or, for a server message it does not map, as a code
+ * built from Google's message text (a 503 arrives as
+ * `auth/the-service-is-currently-unavailable.`).
+ *
+ * Anything else (an invalid or mismatched token, a disabled account, too many
+ * requests) is not retried: a repeat would fail the same way or make it worse.
+ */
+const TRANSIENT_CODES = new Set(['auth/network-request-failed', 'auth/internal-error', 'auth/timeout']);
+const TRANSIENT_TEXT = /unavailable|backend-?error|deadline-?exceeded|internal-error-encountered|\b50[234]\b/i;
+export const isTransientSignInError = (err: unknown): boolean => {
+  const e = (err || {}) as { code?: unknown; message?: unknown };
+  const code = String(e.code || '');
+  if (TRANSIENT_CODES.has(code)) return true;
+  if (/^auth\/(user-disabled|invalid-custom-token|custom-token-mismatch|too-many-requests)/.test(code)) return false;
+  return TRANSIENT_TEXT.test(code) || TRANSIENT_TEXT.test(String(e.message || ''));
+};
+
+/** Waits before each retry; three tries after the first cover a blip of a few seconds. */
+export const SIGN_IN_RETRY_DELAYS_MS = [500, 1500, 3000];
+
+/**
+ * Runs `attempt`, retrying only while it fails with a transient error, then
+ * rethrows the last error. `sleep` is injectable so tests need not wait.
+ */
+export async function withSignInRetry<T>(
+  attempt: () => Promise<T>,
+  delays: readonly number[] = SIGN_IN_RETRY_DELAYS_MS,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await attempt();
+    } catch (err) {
+      if (i >= delays.length || !isTransientSignInError(err)) throw err;
+      console.warn(`[sso-kit] sign-in service did not answer; retrying (${i + 1}/${delays.length})`);
+      await sleep(delays[i]);
+    }
+  }
+}
+
+/**
  * One-shot guard against restarting forever.
  *
  * Kept in sessionStorage on purpose: if storage is unavailable the flag cannot
@@ -122,6 +169,8 @@ export function SSOCallback({
   const [saveError, setSaveError] = useState('');
   /** The code was expired or already spent — recoverable, not a failure. */
   const [stale, setStale] = useState(false);
+  /** The sign-in service stayed unreachable through every retry. */
+  const [unavailable, setUnavailable] = useState(false);
   const exchanged = useRef(false);
   const returnToRef = useRef<string | null>(null);
 
@@ -149,7 +198,7 @@ export function SSOCallback({
         // a later flow in this tab. Leaving it set would turn a real failure
         // weeks later into a dead end on its first occurrence.
         clearPkceRetryFlag();
-        await signInWithCustomToken(auth, token.customToken);
+        await withSignInRetry(() => signInWithCustomToken(auth, token.customToken));
 
         const ctx = buildPostLoginContext(token, returnTo, token.orgId);
 
@@ -197,6 +246,13 @@ export function SSOCallback({
           }
           console.warn('[sso-kit] PKCE verifier still unavailable after a restart; asking for a fresh sign-in');
           setStale(true);
+          return;
+        }
+        if (isTransientSignInError(err)) {
+          // Still down after the retries. The code is spent, so the way back is a
+          // fresh sign-in; say so plainly instead of showing the raw service error.
+          console.error('[sso-kit] sign-in service unavailable after retries:', err);
+          setUnavailable(true);
           return;
         }
         console.error('[sso-kit] exchange failed:', err);
@@ -291,6 +347,20 @@ export function SSOCallback({
           <p style={S.sub}>
             Sign-in links are only good for a few minutes, and each one works once.
             Start again and you will be straight in.
+          </p>
+          <button onClick={signInAgain} style={S.button}>Sign In Again</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (unavailable) {
+    return (
+      <div style={S.wrap}>
+        <div style={S.card}>
+          <h2 style={S.h2}>Sign-in didn't finish</h2>
+          <p style={{ ...S.sub, marginBottom: 24 }}>
+            The sign-in service didn't answer just now. This is usually brief; please try again.
           </p>
           <button onClick={signInAgain} style={S.button}>Sign In Again</button>
         </div>
