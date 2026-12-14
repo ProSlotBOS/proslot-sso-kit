@@ -256,3 +256,23 @@ git tag v1.1.1 && git push origin v1.1.1
 
 CI publishes to npm on tag, signing in with npm trusted publishing (GitHub
 OIDC): there is no npm token to store or rotate.
+
+## Contact fields: phone and email
+
+Every phone field on a ProSlot page formats as the person types: `(516) 458-0660`. Use the kit's input rather than a
+plain `<input type="tel">`; it takes every input prop, so it keeps a site's own classes and styles.
+
+```tsx
+import { PhoneInput, formatPhoneDisplay, isValidEmail } from '@proslotbosllc/sso-kit/fields';
+
+<PhoneInput className="input" value={form.phone} onChange={(phone) => setForm({ ...form, phone })} />
+```
+
+- Pastes of `+1 516.458.0660`, `1-516-458-0660` and the like come out as `(516) 458-0660`; backspace and Delete never
+  stick on `)` or `-`. A number that is not a US ten-digit number (another country, an extension) is left as typed.
+- `onChange` receives the formatted value by default, which is what these forms stored before (the API strips
+  non-digits wherever it uses a number). A form whose API expects digits or E.164 passes `valueFormat="digits"` or
+  `"e164"`; a number still being typed is passed as typed.
+- `formatPhoneDisplay(stored)` shows a stored number in the same shape; build `tel:` links from the stored value.
+- `isValidEmail(value)` before saving any address that is mailed or matched against accounts: a club contact's
+  address grants access to the club's teams, so a name typed into the field must not save.

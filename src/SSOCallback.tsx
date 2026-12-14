@@ -15,6 +15,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
+import { PhoneInput } from './fields/PhoneInput.js';
 import type { Auth } from 'firebase/auth';
 import { signInWithCustomToken } from 'firebase/auth';
 import type { SSOKitConfig } from './types.js';
@@ -323,10 +324,10 @@ export function SSOCallback({
                 onChange={(e) => setProfileGate({ ...profileGate, lastName: e.target.value })}
               />
             </div>
-            <input
-              style={{ ...S.input, marginTop: 10 }} placeholder="Phone number" type="tel" autoComplete="tel"
+            <PhoneInput
+              style={{ ...S.input, marginTop: 10 }} placeholder="Phone number" aria-label="Phone number"
               value={profileGate.phone}
-              onChange={(e) => setProfileGate({ ...profileGate, phone: e.target.value })}
+              onChange={(phone) => setProfileGate({ ...profileGate, phone })}
             />
             {saveError && <p style={{ ...S.errText, margin: '12px 0 0' }}>{saveError}</p>}
             <button type="submit" disabled={saving} style={{ ...S.button, width: '100%', marginTop: 16, opacity: saving ? 0.6 : 1 }}>

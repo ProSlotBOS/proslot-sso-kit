@@ -67,3 +67,5 @@ export { RecoveringReCaptchaProvider, onAppCheckStatus, watchAppCheckLockouts, A
 export type { AppCheckStatus, AppCheckFallback, AppCheckLockout } from './appCheck.js';
 export { isEmailNotConfirmed, resendEmailConfirmation, refreshEmailConfirmed } from './emailConfirmation.js';
 export type { ResendResult } from './emailConfirmation.js';
+export { formatPhoneInput, formatPhoneDisplay, phoneDigits, phoneE164, isCompletePhone, nextPhoneEdit, isValidEmail, normalizeEmail, PhoneInput } from './fields/index.js';
+export type { PhoneEdit, PhoneInputProps, PhoneValueFormat } from './fields/index.js';
