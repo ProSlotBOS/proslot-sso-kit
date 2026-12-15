@@ -84,8 +84,10 @@ export function nextPhoneEdit(previous: string, next: string, caret: number = ne
   let text = String(next ?? '');
   let at = Math.max(0, Math.min(caret, text.length));
   const digitCount = (s: string) => s.replace(/\D/g, '').length;
-  const removedOnlyPunctuation = text.length < prev.length && digitCount(text) === digitCount(prev) && digitCount(text) > 0
-    && prev.startsWith('('); // only our own punctuation: a number kept as written is edited as plain text
+  // Exactly one of our own punctuation characters was deleted at the caret (Backspace or Delete). A paste or autofill
+  // over a selection is never this, even when it is shorter with the same digits: it is reformatted as it stands.
+  const removedOnlyPunctuation = prev.startsWith('(') && prev.length === text.length + 1
+    && prev.slice(0, at) + prev.slice(at + 1) === text && /\D/.test(prev[at]);
   if (removedOnlyPunctuation) {
     // Remove the digit nearest before the caret (backspace) or after it (forward delete), falling back to the other side.
     const before = () => { let i = at - 1; while (i >= 0 && !/\d/.test(text[i])) i--; return i; };

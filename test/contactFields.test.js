@@ -63,6 +63,13 @@ test('backspace right after ")" or "-" in the middle deletes the digit before it
   assert.equal(c.value, '(516) 421-592');
 });
 
+test('pasting or autofilling a whole number over a formatted one keeps every digit', () => {
+  // Select all of "(555) 123-4567" and paste "555-000-1111": shorter, same digit count, not a backspace.
+  assert.equal(nextPhoneEdit('(555) 123-4567', '555-000-1111', 12).value, '(555) 000-1111');
+  assert.equal(nextPhoneEdit('(555) 123-4567', '5550001111', 10).value, '(555) 000-1111');
+  assert.equal(nextPhoneEdit('(555) 123-4567', '+1 555 000 1111', 15).value, '(555) 000-1111');
+});
+
 test('the caret stays after the digit it followed when the shape changes', () => {
   // Typing "9" between "516" and "242" (caret after "516" -> index 4 in "(516) 242-1592" is ")").
   const e = nextPhoneEdit('(516) 242-159', '(5169) 242-159', 5);
