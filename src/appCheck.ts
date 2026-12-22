@@ -214,6 +214,7 @@ export interface AppCheckFallback {
 }
 
 type AppCheckTokenLike = { token: string; expireTimeMillis: number; issuedAtTimeMillis: number };
+type FallbackAnswer = { token?: unknown; expireTimeMillis?: unknown; issuedAtTimeMillis?: unknown };
 type FallbackResult =
   | { ok: true; token: AppCheckTokenLike }
   | { ok: false; backup: string | null; nobodySignedIn: boolean };
@@ -224,12 +225,83 @@ const DEFAULT_API_BASE = 'https://proslot-api-473053764604.us-central1.run.app';
 /** The longest App Check token Firebase issues is 7 days; anything longer is a bad answer. */
 const MAX_TOKEN_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * The longest the fallback waits for the ID token. A token still in date comes back at once. A stale one never does
+ * from here: Auth refreshes it with an App Check token, which is the request this wait is inside, so each waits on
+ * the other (a tab left open overnight). Giving up ends this request, the refresh then goes
+ * ahead without an App Check token, and the next request finds a fresh ID token.
+ */
+const ID_TOKEN_WAIT_MS = 2_000;
+/**
+ * How long a signed-in person waits for Google's check alone. reCAPTCHA has no limit of its own, and everything that
+ * needs an App Check token, the ID token refresh included, waits with it. After this the fallback is asked as well,
+ * and whichever has a token first is used.
+ */
+const RECAPTCHA_ALONE_MS = 6_000;
+/** The longest a signed-in person waits for the two together; facility-core gives a token refresh 10 seconds. */
+const TOKEN_WAIT_MS = 9_000;
+/** The longest proslot-api gets to answer the fallback. */
+const FALLBACK_ANSWER_MS = 8_000;
+/** A check still unanswered is shared by later requests for this long; then a new one may start. */
+const SHARE_CHECK_MS = 60_000;
+
+const TIMED_OUT = Symbol('timed out');
+
+/** What `work` comes to, or TIMED_OUT after `ms`. Its later failure, if any, is nobody's unhandled rejection. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([
+      work,
+      new Promise<typeof TIMED_OUT>((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), ms); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** Neither Google's check nor the fallback had a token in time. */
+class GaveUp extends Error {
+  readonly code = 'appCheck/recaptcha-error';
+  constructor() { super('App Check did not answer in time'); }
+}
+
+function isRefusal(err: unknown): boolean {
+  const e = err as { code?: string; customData?: { httpStatus?: number } } | null;
+  return (e?.code === 'appCheck/initial-throttle' || e?.code === 'appCheck/throttled') && e.customData?.httpStatus === 403;
+}
+
+function useFallback(token: AppCheckTokenLike): AppCheckTokenLike {
+  console.info('[app-check] reCAPTCHA failed; using the signed-in fallback');
+  tell({ state: 'fallback' });
+  return token;
+}
+
+/** The first token of the two, and whether it is the fallback's. Rejects as the check did once both have failed. */
+type First = { token: unknown; fromFallback: boolean };
+function firstToken(check: Promise<unknown>, fallback: Promise<FallbackResult>): Promise<First> {
+  const google = check.then((token): First => ({ token, fromFallback: false }));
+  return Promise.race([
+    google.catch(async (err): Promise<First> => {
+      const backup = await fallback;
+      if (backup.ok) return { token: backup.token, fromFallback: true };
+      throw err;
+    }),
+    fallback.then((backup) => (backup.ok ? { token: backup.token, fromFallback: true } : google)),
+  ]);
+}
+
 export class RecoveringReCaptchaProvider extends ReCaptchaEnterpriseProvider {
   private refusalsInARow = 0;
   private readonly fallback: AppCheckFallback | null;
   private fallbackPausedUntil = 0;
   /** What the last call to the API came to, so a request inside the pause reports the reason for it. */
   private lastBackup: string | null = null;
+  /** A token that arrived after its request had given up, for the next one. */
+  private spare: AppCheckTokenLike | null = null;
+  /** Google's check while it is unanswered: a request that gave up on it leaves it running for the next one. */
+  private openCheck: { startedAt: number; answer: Promise<unknown> } | null = null;
 
   constructor(siteKey: string, options: { fallback?: AppCheckFallback } = {}) {
     super(siteKey);
@@ -258,9 +330,11 @@ export class RecoveringReCaptchaProvider extends ReCaptchaEnterpriseProvider {
     await signInRestored(app);
     let idToken: string | null | undefined;
     try {
-      idToken = await this.fallback.getIdToken();
+      const answer = await within(Promise.resolve(this.fallback.getIdToken()), ID_TOKEN_WAIT_MS);
+      if (answer === TIMED_OUT) throw new Error('no ID token in time');
+      idToken = answer;
     } catch {
-      // Auth could not refresh the ID token (offline, or the sign-in was revoked). No call to the API was made, so
+      // Auth could not refresh the ID token (offline, the sign-in was revoked, or it is waiting on us). No call to the API was made, so
       // nothing pauses; the next attempt tries again.
       return { ok: false, backup: 'sign-in backup could not get an ID token', nobodySignedIn: false };
     }
@@ -272,33 +346,37 @@ export class RecoveringReCaptchaProvider extends ReCaptchaEnterpriseProvider {
       this.lastBackup = backup;
       return { ok: false, backup, nobodySignedIn: false };
     };
-    let res: Response;
-    try {
-      const base = (this.fallback.apiBase || DEFAULT_API_BASE).replace(/\/$/, '');
-      res = await fetch(`${base}/api/app-check/token`, {
+    const { apiBase } = this.fallback;
+    const abort = new AbortController();
+    const ask = async () => {
+      const base = (apiBase || DEFAULT_API_BASE).replace(/\/$/, '');
+      const res = await fetch(`${base}/api/app-check/token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
         body: JSON.stringify({ appId }),
+        signal: abort.signal,
       });
+      return { res, body: res.ok ? await res.json().catch(() => null) as FallbackAnswer | null : null };
+    };
+    let answered: Awaited<ReturnType<typeof ask>> | typeof TIMED_OUT;
+    try {
+      answered = await within(ask(), FALLBACK_ANSWER_MS);
     } catch {
       return pause('sign-in backup unreachable');
     }
+    if (answered === TIMED_OUT) {
+      abort.abort();
+      return pause('sign-in backup did not answer in time');
+    }
+    const { res, body } = answered;
     if (!res.ok) {
       const status = Number.isInteger(res.status) && res.status >= 100 && res.status <= 599 ? ` (HTTP ${res.status})` : '';
       return pause(`sign-in backup refused${status}`);
-    }
-    let body: { token?: unknown; expireTimeMillis?: unknown; issuedAtTimeMillis?: unknown } | null;
-    try {
-      body = await res.json() as typeof body;
-    } catch {
-      body = null;
     }
     if (!body || typeof body.token !== 'string' || typeof body.expireTimeMillis !== 'number') {
       return pause('sign-in backup gave an unreadable answer');
     }
     this.lastBackup = null;
-    console.info('[app-check] reCAPTCHA failed; using the signed-in fallback');
-    tell({ state: 'fallback' });
     // Timed on this device's clock, as Firebase times its own tokens: with the API's clock, a phone set an hour
     // slow would keep sending the token for an hour after it expired, and one set fast would ask for a new one on
     // every request until the API's hourly limit refused it.
@@ -308,14 +386,10 @@ export class RecoveringReCaptchaProvider extends ReCaptchaEnterpriseProvider {
     return { ok: true, token: { token: body.token, expireTimeMillis, issuedAtTimeMillis: now } };
   }
 
-  /** @internal Called by Firebase; same contract as ReCaptchaEnterpriseProvider.getToken. */
-  async getToken(isLimitedUse = false): Promise<unknown> {
+  /** Google's check, with this class's shorter wait after a refusal applied whenever it answers, waited for or not. */
+  private async runCheck(isLimitedUse: boolean): Promise<unknown> {
     const base = ReCaptchaEnterpriseProvider.prototype as unknown as ProviderInternals;
     const self = this as unknown as ProviderInternals;
-    // What the request came to is recorded for the lockout watch. A limited-use token is not the one Firebase keeps
-    // and hands to Firestore, so it is not (Firebase 12 says which a request is; 11 and 10 do not, and no ProSlot site
-    // asks for one).
-    const app = isLimitedUse ? undefined : self._app;
     const throttleBefore = self._throttleData;
     try {
       const token = await base.getToken.call(this, isLimitedUse);
@@ -325,33 +399,94 @@ export class RecoveringReCaptchaProvider extends ReCaptchaEnterpriseProvider {
         console.info(`[app-check] recovered after ${afterRefusals} refused ${afterRefusals === 1 ? 'check' : 'checks'}`);
         tell({ state: 'recovered', afterRefusals });
       }
-      recordHeld(app, token);
       return token;
     } catch (err) {
-      const e = err as { code?: string; customData?: { httpStatus?: number } } | null;
-      const refusal = (e?.code === 'appCheck/initial-throttle' || e?.code === 'appCheck/throttled') && e.customData?.httpStatus === 403;
       // Only a new refusal (403) gets the shorter wait. Firebase 11 and later report one as 'initial-throttle';
       // Firebase 10 as 'throttled', the code it also gives each call it turns away inside the wait. A new refusal is
       // the one that has just set a new throttle; a call turned away inside the wait leaves it as it was, and must not
       // count as another refusal. A 404 means the site is misconfigured, and Firebase's day-long pause is right for that.
-      if (refusal && self._throttleData && self._throttleData !== throttleBefore) {
+      if (isRefusal(err) && self._throttleData && self._throttleData !== throttleBefore) {
         const retryInMs = APP_CHECK_RETRY_AFTER_MS[Math.min(this.refusalsInARow, APP_CHECK_RETRY_AFTER_MS.length - 1)];
         this.refusalsInARow += 1;
         self._throttleData = { ...self._throttleData, allowRequestsAfter: Date.now() + retryInMs };
         tell({ state: 'refused', inARow: this.refusalsInARow, retryInMs });
       }
-      // Any failure (a refusal, a blocked or timed-out reCAPTCHA, the wait after one): a signed-in person gets the
-      // fallback token instead, while reCAPTCHA keeps its own retry schedule for the next refresh.
-      const fallback = await this.fallbackToken();
-      if (fallback.ok) {
-        recordHeld(app, fallback.token);
-        return fallback.token;
-      }
-      // A refusal (403), or the wait after one, is Google judging this browser; anything else (reCAPTCHA blocked or
-      // timed out, Google unreachable) means the check never ran.
-      recordFailed(app, { check: refusal ? REFUSED : COULD_NOT_RUN, backup: fallback.backup, nobodySignedIn: fallback.nobodySignedIn });
       throw err;
     }
+  }
+
+  /** The check still unanswered from an earlier request, or a new one. */
+  private check(isLimitedUse: boolean): Promise<unknown> {
+    if (isLimitedUse) return this.runCheck(true);
+    if (this.openCheck && Date.now() - this.openCheck.startedAt < SHARE_CHECK_MS) return this.openCheck.answer;
+    const open = { startedAt: Date.now(), answer: this.runCheck(false) };
+    this.openCheck = open;
+    const close = () => { if (this.openCheck === open) this.openCheck = null; };
+    open.answer.then(close, close);
+    return open.answer;
+  }
+
+  /** @internal Called by Firebase; same contract as ReCaptchaEnterpriseProvider.getToken. */
+  async getToken(isLimitedUse = false): Promise<unknown> {
+    const self = this as unknown as ProviderInternals;
+    // What the request came to is recorded for the lockout watch. A limited-use token is not the one Firebase keeps
+    // and hands to Firestore, so it is not (Firebase 12 says which a request is; 11 and 10 do not, and no ProSlot site
+    // asks for one).
+    const app = isLimitedUse ? undefined : self._app;
+    const spare = isLimitedUse ? null : this.takeSpare();
+    if (spare) {
+      recordHeld(app, spare);
+      return spare;
+    }
+    const startedAt = Date.now();
+    const keep = (token: unknown) => { if (!isLimitedUse) this.spare = token as AppCheckTokenLike; };
+    const check = this.check(isLimitedUse);
+    let failure: unknown;
+    try {
+      let token = await within(check, RECAPTCHA_ALONE_MS);
+      // Nobody signed in has no fallback and no ID token to hold up, so a slow check is still worth waiting for.
+      if (token === TIMED_OUT && !(self._app && isSignedIn(self._app))) token = await check;
+      if (token !== TIMED_OUT) {
+        recordHeld(app, token);
+        return token;
+      }
+    } catch (err) {
+      failure = err;
+    }
+    // Any failure (a refusal, a blocked reCAPTCHA, the wait after one) or no answer yet: a signed-in person gets the
+    // fallback token instead, while reCAPTCHA keeps its own retry schedule for the next refresh.
+    const fallback = this.fallbackToken();
+    const either = firstToken(check, fallback);
+    // What is left of the nine seconds. A signed-out page's slow check may have used it all; finding nobody is quick.
+    const rest = TOKEN_WAIT_MS - RECAPTCHA_ALONE_MS;
+    const left = failure === undefined ? rest : Math.min(TOKEN_WAIT_MS, Math.max(rest, TOKEN_WAIT_MS - (Date.now() - startedAt)));
+    let first: First | typeof TIMED_OUT;
+    try {
+      first = await within(either, left);
+    } catch (err) {
+      const backup = await fallback; // settled: `either` rejects only once both have failed
+      // A refusal (403), or the wait after one, is Google judging this browser; anything else (reCAPTCHA blocked or
+      // timed out, Google unreachable) means the check never ran.
+      if (!backup.ok) recordFailed(app, { check: isRefusal(err) ? REFUSED : COULD_NOT_RUN, backup: backup.backup, nobodySignedIn: backup.nobodySignedIn });
+      throw err;
+    }
+    if (first === TIMED_OUT) {
+      either.then(({ token }) => keep(token), () => undefined);
+      recordFailed(app, { check: isRefusal(failure) ? REFUSED : COULD_NOT_RUN, backup: 'no answer in time', nobodySignedIn: false });
+      throw failure ?? new GaveUp();
+    }
+    if (first.fromFallback) useFallback(first.token as AppCheckTokenLike);
+    recordHeld(app, first.token);
+    return first.token;
+  }
+
+  /** The token a request gave up on too soon, once, if it has a minute or more to run. */
+  private takeSpare(): AppCheckTokenLike | null {
+    const spare = this.spare;
+    this.spare = null;
+    const now = Date.now();
+    // Its remaining life is counted from here, as recordHeld counts it.
+    return spare && spare.expireTimeMillis > now + 60_000 ? { ...spare, issuedAtTimeMillis: now } : null;
   }
 }
 

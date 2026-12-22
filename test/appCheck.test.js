@@ -400,6 +400,119 @@ test('an answer without its issue time keeps the API\'s expiry, as before', asyn
   assert.equal((await provider.getToken()).expireTimeMillis, 1_800_001_000_000);
 });
 
+test('nobody signed in: a slow reCAPTCHA is waited for, however long it takes', async (t) => {
+  const { provider, calls } = withFallback(t, { idToken: null, timers: ['Date', 'setTimeout'] });
+  const original = ReCaptchaEnterpriseProvider.prototype.getToken;
+  let answer;
+  ReCaptchaEnterpriseProvider.prototype.getToken = () => new Promise((resolve) => { answer = resolve; });
+  t.after(() => { ReCaptchaEnterpriseProvider.prototype.getToken = original; });
+  const pending = provider.getToken();
+  mock.timers.tick(60_000);
+  await flush();
+  answer({ token: 'slow-token', expireTimeMillis: Date.now() + 3_600_000, issuedAtTimeMillis: Date.now() });
+  assert.equal((await pending).token, 'slow-token');
+  assert.equal(calls.length, 0);
+});
+
+/** A provider with someone signed in, on mocked timers, whose Google check is answered by hand. */
+function slowCheck(t, options = {}) {
+  const { app } = fakeApp({ currentUser: { uid: 'parent' }, authStateReady: async () => {} });
+  const made = withFallback(t, { app, timers: ['Date', 'setTimeout'], ...options });
+  const original = ReCaptchaEnterpriseProvider.prototype.getToken;
+  const checks = [];
+  ReCaptchaEnterpriseProvider.prototype.getToken = function getToken() {
+    return new Promise((resolve, reject) => {
+      checks.push({
+        pass: () => resolve({ token: 'late-token', expireTimeMillis: Date.now() + 3_600_000, issuedAtTimeMillis: Date.now() }),
+        refuse: () => {
+          this._throttleData = { backoffCount: 1, allowRequestsAfter: Date.now() + DAY, httpStatus: 403 };
+          reject(refuse('initial-throttle', 403));
+        },
+      });
+    });
+  };
+  t.after(() => { ReCaptchaEnterpriseProvider.prototype.getToken = original; });
+  const pass = async (ms) => { mock.timers.tick(ms); for (let i = 0; i < 5; i += 1) await flush(); };
+  return { ...made, checks, pass };
+}
+
+test('a slow check: after 6 seconds a signed-in person gets the fallback token', async (t) => {
+  const { provider, pass } = slowCheck(t);
+  const pending = provider.getToken();
+  await pass(6_000);
+  assert.equal((await pending).token, 'fallback-token');
+});
+
+test('a slow check is used when it answers before a stalled fallback', async (t) => {
+  const { provider, checks, pass } = slowCheck(t);
+  globalThis.fetch = () => new Promise(() => {});
+  const pending = provider.getToken();
+  await pass(6_000);
+  await pass(1_000);
+  checks[0].pass();
+  assert.equal((await pending).token, 'late-token');
+});
+
+test('neither answers: it gives up at 9 seconds, and the next request shares the check still open', async (t) => {
+  const { provider, checks, pass } = slowCheck(t);
+  globalThis.fetch = () => new Promise(() => {});
+  const first = provider.getToken();
+  first.catch(() => {});
+  await pass(6_000);
+  await pass(3_000);
+  await assert.rejects(first, /did not answer in time/);
+  const second = provider.getToken();
+  assert.equal(checks.length, 1, 'no second check while the first is open');
+  checks[0].pass();
+  assert.equal((await second).token, 'late-token');
+});
+
+test('a token that arrives after its request gave up is kept for the next request, once', async (t) => {
+  const { provider, checks, heard, pass } = slowCheck(t);
+  let signal;
+  globalThis.fetch = (url, init) => { signal = init.signal; return new Promise(() => {}); };
+  const first = provider.getToken();
+  first.catch(() => {});
+  await pass(6_000);
+  await pass(3_000);
+  await assert.rejects(first, /did not answer in time/);
+  checks[0].pass();
+  await pass(5_000);
+  assert.equal(signal.aborted, true, 'the stalled call to the API is cancelled');
+  await pass(30_000);
+  const kept = await provider.getToken();
+  assert.equal(kept.token, 'late-token');
+  assert.equal(checks.length, 1);
+  assert.deepEqual(heard, [], 'the fallback was never used');
+  provider.getToken().catch(() => {});
+  assert.equal(checks.length, 2, 'kept for one request only');
+});
+
+test('a check that fails late leaves the fallback only the rest of the nine seconds', async (t) => {
+  const { provider, checks, pass } = slowCheck(t);
+  globalThis.fetch = () => new Promise(() => {});
+  const pending = provider.getToken();
+  let settled = false;
+  pending.catch(() => { settled = true; });
+  await pass(5_900);
+  checks[0].refuse();
+  await pass(0);
+  await pass(3_100);
+  assert.equal(settled, true);
+  await assert.rejects(pending, { code: 'appCheck/initial-throttle' });
+});
+
+test('a refusal nobody was waiting for any more still gets the short wait, not a day', async (t) => {
+  const { provider, checks, heard, pass } = slowCheck(t);
+  const pending = provider.getToken();
+  await pass(6_000);
+  await pending;
+  checks[0].refuse();
+  await pass(0);
+  assert.equal(provider._throttleData.allowRequestsAfter, Date.now() + 30_000);
+  assert.deepEqual(heard.at(-1), { state: 'refused', inARow: 1, retryInMs: 30_000 });
+});
+
 // ---------- the Firebase internals the fallback relies on ----------
 
 test('the installed Firebase still has _getProvider, the "auth" service and Auth\'s authStateReady', async (t) => {
