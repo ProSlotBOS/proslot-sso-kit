@@ -19,8 +19,9 @@ import { PhoneInput } from './fields/PhoneInput.js';
 import type { Auth } from 'firebase/auth';
 import { signInWithCustomToken } from 'firebase/auth';
 import type { SSOKitConfig } from './types.js';
+import { openFresh, signInSurvivesReload } from './openFresh.js';
 import {
-  readAuthCodeFromUrl, exchangeCode, resolveDestination, primeProfile, readPrimedProfile, buildPostLoginContext,
+  readAuthCodeFromUrl, exchangeCode, resolveDestination, primeProfile, readPrimedProfile, buildPostLoginContext, isCallbackPath,
   initiateSSO,
 } from './client.js';
 
@@ -144,6 +145,8 @@ export interface SSOCallbackProps {
    * Fires after the profile gate saves name and phone, before navigating. The site has usually
    * already loaded its own copy of the profile (without those fields) and keeps it through an
    * in-app navigate, so refresh that copy and clear any cached profile reads here.
+   * Without it, the next page is loaded fresh instead of navigated to in-app (1.18.3), so a site
+   * that keeps its Firebase session in memory only (`inMemoryPersistence`) must pass it.
    */
   onProfileSaved?: (profile: { uid: string; firstName: string; lastName: string; phone: string }) => void;
 }
@@ -292,7 +295,9 @@ export function SSOCallback({
       // 2026-11-16 (SSO-1): tell the site so its in-memory profile is not left stale. A callback
       // error must not turn a saved profile into a failed save.
       try { onProfileSaved?.({ uid: profileGate.uid, firstName, lastName, phone }); } catch { /* ignore */ }
-      go(profileGate.destination);
+      // A site that does not listen gets a fresh page instead, so no screen is left with the old copy.
+      if (onProfileSaved || !navigate || !signInSurvivesReload()) go(profileGate.destination);
+      else openFresh(() => go(profileGate.destination), (href) => isCallbackPath(config, href));
     } catch (err: any) {
       setSaveError(err?.message || 'Could not save your details. Please try again.');
       setSaving(false);

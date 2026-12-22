@@ -62,7 +62,7 @@ postLoginRoutes: (ctx) =>
 
 `ctx` carries `role`, `globalRole`, `isAdmin`, `isNewUser`, `orgId`,
 `profile`, and `returnTo`. A same-site `?returnTo=` always wins; off-site and
-protocol-relative values are rejected.
+protocol-relative values are rejected, and so is the callback page itself.
 ```
 
 ```tsx
@@ -70,7 +70,8 @@ protocol-relative values are rejected.
 import { SSOCallback } from '@proslotbosllc/sso-kit';
 <SSOCallback config={ssoConfig} auth={auth} navigate={navigate} />
 // Optional: onProfileSaved={(p) => ...} runs after the profile gate saves name and phone, so the
-// site can refresh the profile it already loaded and clear cached profile reads.
+// site can refresh the profile it already loaded and clear cached profile reads. Without it, the page
+// after the gate is loaded fresh, so no screen asks again for what was just given (1.18.3).
 
 // sign-in button
 import { initiateSSO } from '@proslotbosllc/sso-kit';

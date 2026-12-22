@@ -1,6 +1,6 @@
 {
   "name": "@proslotbosllc/sso-kit",
-  "version": "1.18.2",
+  "version": "1.18.3",
   "description": "Shared SSO and onboarding kit for ProSlot satellite sites — auth-code exchange, role resolution, and a config-driven onboarding step runner, plus the contact fields every form shares (phone input formatted as (516) 458-0660, email checks).",
   "license": "UNLICENSED",
   "private": false,

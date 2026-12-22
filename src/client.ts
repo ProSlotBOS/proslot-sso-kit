@@ -265,9 +265,33 @@ export function isSameOriginPath(value: string | null | undefined): value is str
 }
 
 /**
+ * True when `value` is the callback route itself, as a path or inside a hash route.
+ *
+ * Someone who starts sign-in again while on the callback page can carry that address along as `returnTo`. Going back
+ * there would exchange a code that has already been used.
+ */
+export function isCallbackPath(config: Pick<SSOKitConfig, 'callbackPath'>, value: string): boolean {
+  // Parsed as the browser would (dot segments resolved); the query is never read as part of the route.
+  const pathOf = (route: string): string => {
+    try {
+      const path = new URL(route, SAME_ORIGIN_BASE).pathname;
+      let decoded = path;
+      try { decoded = decodeURIComponent(path); } catch { /* compared as written */ }
+      return decoded.replace(/\/+$/, '').toLowerCase();
+    } catch {
+      return '';
+    }
+  };
+  const callback = pathOf(config.callbackPath ?? DEFAULTS.callbackPath);
+  if (pathOf(value) === callback) return true;
+  const hash = value.indexOf('#');
+  return hash >= 0 && value[hash + 1] === '/' && pathOf(value.slice(hash + 1)) === callback;
+}
+
+/**
  * Choose the post-login destination.
  *
- * Precedence: same-site `returnTo` > function/map result. Only same-site
+ * Precedence: same-site `returnTo` (never the callback page) > function/map result. Only same-site
  * paths are honoured (see isSameOriginPath), so a crafted
  * `?returnTo=https://evil.com` or `/\evil.com` cannot turn the callback into
  * an open redirect.
@@ -277,7 +301,9 @@ export function resolveDestination(
   ctx: PostLoginContext
 ): string {
   if (isSameOriginPath(ctx.returnTo)) {
-    return ctx.returnTo;
+    if (!isCallbackPath(config, ctx.returnTo)) return ctx.returnTo;
+    // A site's own routes function may honour returnTo itself.
+    ctx = { ...ctx, returnTo: null };
   }
   const routes = config.postLoginRoutes;
   if (typeof routes === 'function') return routes(ctx);
