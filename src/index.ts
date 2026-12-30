@@ -56,6 +56,8 @@ export type { SSOCallbackProps } from './SSOCallback.js';
 export { OnboardingFlow } from './OnboardingFlow.js';
 export { LegalGate, fetchLegalStatus, recordLegalAcceptance } from './LegalGate.js';
 export type { LegalGateProps, LegalStatus, LegalDocument } from './LegalGate.js';
+export { ProfileSharingCard, fetchProfileSharing, chooseProfileSharing, fillClubName } from './ProfileSharingCard.js';
+export type { ProfileSharingCardProps, ProfileSharingStatus, ProfileSharingChild, ProfileSharingState, ProfileSharingWording } from './ProfileSharingCard.js';
 export { PasskeyGate, fetchPasskeyStatus, isPasskeyRefusal } from './PasskeyGate.js';
 export type { PasskeyGateProps, PasskeyStatus } from './PasskeyGate.js';
 export type { OnboardingFlowProps, OnboardingStep, OnboardingStepContext } from './OnboardingFlow.js';
