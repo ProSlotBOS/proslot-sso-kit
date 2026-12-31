@@ -633,6 +633,19 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         const next = [...takers].find(([, of]) => of === cardKey);
         if (next) void next[0](id, choice, answer, readElsewhere); else leave(key, answer); // or for the one drawn later
       };
+      if (answer.kind === 'refused' && answer.reason === 'not_found') {
+        // The server knows no such child of theirs: on no card, here or in another tab, until a read begun after this says otherwise.
+        const ids = (listOf(cardKey) ?? view.status?.children.map((c) => c.athleteId) ?? []).filter((c) => c !== id);
+        lastLook.delete(key);
+        if (!over && whose === family && view.status) {
+          const rows = { ...view.rows };
+          delete rows[id];
+          listed = { ids: new Set(ids), learned: ++looks };
+          show({ ...view, rows, status: { ...view.status, children: view.status.children.filter((c) => c.athleteId !== id) } });
+        }
+        put(listAt(cardKey), { revision: 0, until: serverNow(), ids, n: Math.random() });
+        heardHere(listAt(cardKey));
+      }
       if (over) { handOn(); return; }
       if (whose !== family) { // nobody is signed in now, or somebody else: it is for this account's next read to show and to tell
         if (answer.kind === 'saved') leave(key, answer);
@@ -664,18 +677,6 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
           settle(id, seen ? seenAt.server : null, { declined: false, reopened: false, message: null, ...(seen ? {} : { phase: 'unknown' as const }) });
         }
         return;
-      }
-      if (!over && whose === family && answer.kind === 'refused' && answer.reason === 'not_found' && view.status) {
-        // The server knows no such child of theirs: on no card, here or in another tab, until a read begun after this says otherwise.
-        const rows = { ...view.rows };
-        delete rows[id];
-        const children = view.status.children.filter((c) => c.athleteId !== id);
-        const ids = children.map((c) => c.athleteId);
-        listed = { ids: new Set(ids), learned: ++looks };
-        lastLook.delete(key);
-        show({ ...view, rows, status: { ...view.status, children } });
-        put(listAt(cardKey), { revision: 0, until: serverNow(), ids, n: Math.random() });
-        heardHere(listAt(cardKey));
       }
       const ok = await refresh();
       if (over) return;
@@ -733,6 +734,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     async heard(entry?: string | null, otherTab = false) {
       // What this page kept for itself, when the browser had no room, is older than what another tab has written since.
       if (otherTab && entry && [`${PROFILE_SHARING_STORE}look:`, `${PROFILE_SHARING_STORE}list:`].some((kind) => entry.startsWith(kind))) inPage.delete(entry);
+      // Of another club, or another account: nothing here follows from it.
+      if (entry && entry !== listAt(cardKey) && !['sent:', 'number:', 'look:'].some((kind) => entry.startsWith(`${PROFILE_SHARING_STORE}${kind}${cardKey.slice(0, -1)},`))) return;
       if (over || !view.status) return;
       if (entry === listAt(cardKey)) {
         // Named no longer: off this card until a read of its own says.

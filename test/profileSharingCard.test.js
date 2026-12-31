@@ -920,7 +920,7 @@ live('a share another tab was seen to send counts though the browser no longer k
   await tab.session.load();
   s.hooks.POST = () => { throw new Error('cut off'); };
   await o.session.choose('a', 'share', o.shown('a'));
-  await tab.session.heard([...kept.keys()].find((k) => k.includes(':sent:')));
+  await tab.session.heard([...kept.keys()].find((k) => k.includes(':sent:') && k.includes(`"club${club}"`)));
   assert.equal(tab.row('a').phase, 'unknown');
   const was = new Map(kept);
   kept.clear();
@@ -2328,4 +2328,39 @@ live('one said not to be theirs goes from the other cards too, and an older answ
   give(); await looking;
   await new Promise((r) => setTimeout(r, 15));
   assert.deepEqual([o, other].map((c) => c.view.status.children.map((x) => x.athleteId)), [['b'], ['b']]);
+});
+
+live('one said not to be theirs, to a card that is gone, is taken off the card in its place', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = () => new Promise((r) => { answer = () => r(json(404, { error: 'Not found', reason: 'not_found' })); });
+  const sharing = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  o.session.end();
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  s.hooks.GET = () => json(500, {});
+  answer(); await sharing;
+  assert.deepEqual(next.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('what a tab writes of another club asks nothing of this one', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => json(500, {}); s.hooks.GET = () => json(500, {});
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.hooks.GET = null;
+  for (const name of [...kept.keys()]) kept.delete(name);
+  const names = [];
+  const real = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = (name, text) => { names.push(name); return real.call(globalThis.localStorage, name, text); };
+  const mine = `club${club}`;
+  try { const elsewhere = open(); await elsewhere.session.load(); } finally { globalThis.localStorage.setItem = real; }
+  const before = s.sent('GET');
+  assert.ok(names.length && names.every((n) => !n.includes(`"${mine}"`)));
+  for (const n of names) await o.session.heard(n, true);
+  assert.equal(s.sent('GET'), before);
 });
