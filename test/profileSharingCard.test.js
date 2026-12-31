@@ -830,6 +830,7 @@ live('the card that sent a share tells the site of it, though another tab settle
   const tab = await anotherTab();
   await tab.session.load();
   mine(); await sending;
+  await until(() => o.changes.length > 0); // once it has been read again, as the other tab was ahead of this read
   assert.deepEqual(o.changes, [['a', 'shared']]);
 });
 
@@ -1752,4 +1753,56 @@ live('"Do not share" says nothing of a state another tab has ended meanwhile', a
   await tab.session.choose('a', 'stop', tab.shown('a'));
   old(); await declining;
   assert.deepEqual([o.row('a').phase, o.row('a').message], ['unknown', null]);
+});
+
+live('a read on its way as another card finds nobody signed in is not shown', async () => {
+  const s = server({ a: 'not_shared' });
+  let there = tokenFor('mum');
+  const o = open({ timeoutMs: 1000, getIdToken: async () => there });
+  let give;
+  s.hooks.GET = () => new Promise((r) => { give = () => r(s.read()); });
+  const loading = o.session.load();
+  await until(() => give);
+  there = null;
+  const beside = open({ orgId: `club${club}`, getIdToken: async () => there });
+  await beside.session.load();
+  give(); await loading;
+  assert.equal(o.view.status, null);
+});
+
+live('a read another tab has overtaken does not settle a save whose answer was lost', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const tab = await anotherTab();
+  await tab.session.load();
+  s.hooks.POST = (id) => { s.apply(id, 'POST'); return json(500, {}); };
+  let old;
+  s.hooks.GET = () => new Promise((r) => { const seen = s.read(); old = () => r(seen); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => old);
+  s.hooks.GET = null;
+  s.states.a = 'not_shared';
+  await tab.session.resumed();
+  old(); await saving;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([o.changes, o.state('a')], [[], 'not_shared']);
+});
+
+live('what a card still had to tell when it went is told by the next one', async () => {
+  const s = server({ a: 'not_shared' });
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  await first.session.resumed();
+  s.hooks.GET = () => json(500, {});
+  answer(); await saving;
+  first.session.end();
+  s.hooks.GET = null;
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  assert.deepEqual([first.changes, next.changes], [[], [['a', 'shared']]]);
 });
