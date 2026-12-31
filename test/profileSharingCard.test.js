@@ -1308,3 +1308,74 @@ live('the site is not told of a change two reads disagree about until one has se
     o.session.end();
   }
 });
+
+live('once another account has been seen, nothing held up from before is sent or told', async () => {
+  const s = server({ a: 'not_shared' });
+  const waits = [];
+  let hold = false;
+  const o = open({ timeoutMs: 1000, getIdToken: () => (hold ? new Promise((r) => { waits.push(r); }) : Promise.resolve(tokenFor(o.uid))) });
+  await o.session.load();
+  hold = true;
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => waits.length === 1);
+  hold = false;
+  o.uid = 'dad';
+  await o.session.resumed();
+  waits[0](tokenFor('mum')); await saving;
+  assert.deepEqual([s.sent('POST'), o.view.status], [0, null]);
+  // A save of one card, answered when the card drawn after it has found somebody else signed in.
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const late = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  first.session.end();
+  const next = open({ orgId: `club${club}` });
+  next.uid = 'dad';
+  await next.session.load();
+  answer(); await late;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([next.changes, next.view.status], [[], null]);
+  next.session.end();
+});
+
+live('with no room left, a number a read shows takes the place of the choice it settles', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const { setItem } = globalThis.localStorage;
+  let full = false;
+  const mineNow = () => [...kept.keys()].filter((k) => k.includes(`club${club}`));
+  s.hooks.POST = (id) => { full = true; s.apply(id, 'POST'); throw new Error('cut off'); };
+  globalThis.localStorage.setItem = (k, v) => { if (full && !kept.has(k) && mineNow().length > 0) throw new Error('full'); setItem(k, v); };
+  try { await o.session.choose('a', 'share', o.shown('a')); } finally { globalThis.localStorage.setItem = setItem; }
+  assert.deepEqual([o.state('a'), mineNow().map((k) => k.split(':').slice(-1)[0])], ['shared', ['1']]);
+});
+
+live('a late save does not settle what two reads disagreed about', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  const gives = [];
+  s.hooks.GET = () => new Promise((r) => { gives.push(r); });
+  const one = o.session.check('b');
+  await until(() => gives.length === 1);
+  const two = o.session.resumed();
+  await until(() => gives.length === 2);
+  const there = s.read();
+  s.states.a = 'not_shared';
+  const gone = s.read();
+  s.hooks.GET = () => { throw new Error('offline'); };
+  gives[0](gone); await one;
+  gives[1](there); await two;
+  answer(); await saving;
+  assert.deepEqual([o.row('a').phase, o.changes], ['unknown', []]);
+  delete s.hooks.GET;
+  await o.session.check('a');
+  assert.deepEqual([o.state('a'), o.row('a').phase, o.changes], ['not_shared', 'idle', []]);
+});
