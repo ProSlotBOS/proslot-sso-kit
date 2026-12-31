@@ -1907,3 +1907,37 @@ live('a token asked for before the account there was seen again is asked for onc
   assert.equal(mum.view.status, null);
   assert.ok(s.sent('GET') - reads <= 1); // dad's own card at most
 });
+
+live('a read that waited for the sign-in is as new as when it was sent', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  let hold = false;
+  let give;
+  const o = open({ timeoutMs: 1000, getIdToken: () => (hold ? new Promise((r) => { hold = false; give = () => r(tokenFor('mum')); }) : Promise.resolve(tokenFor('mum'))) });
+  await o.session.load();
+  hold = true;
+  const declining = o.session.decline('a');
+  await until(() => give);
+  await o.session.resumed();
+  delete s.states.a;
+  give(); await declining;
+  assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('what was still to be told is kept for the parent while somebody else is signed in', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  await o.session.resumed();
+  s.hooks.GET = () => json(500, {});
+  answer(); await saving;
+  o.uid = 'dad';
+  await o.session.resumed();
+  s.hooks.GET = null;
+  o.uid = 'mum';
+  await o.session.resumed();
+  assert.deepEqual([o.state('a'), o.changes], ['shared', [['a', 'shared']]]);
+});

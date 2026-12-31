@@ -313,6 +313,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     cleared = !whose;
     family += 1;
     lastRead = 0;
+    for (const [id, state] of owed) leftOwed.set(keyOf(id), state); // told when this account is back
     owed.clear();
     show(NOTHING);
   };
@@ -443,9 +444,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
   /** Read everything again. True when it could be read and there is still a card to show. */
   const refresh = async (): Promise<boolean> => {
-    const mine = ++reads;
     const idToken = await token();
     if (over || !idToken || atScreen.uid !== uid) return false; // another may have been seen as this was told
+    const mine = ++reads; // as it is sent, not as it was asked for: the wait for the sign-in says nothing of what the server read
     const whose = family; // finding out may have taken it up by one
     const began = ++looks;
     const numbersBefore = new Set(entriesOf(`${PROFILE_SHARING_STORE}number:`).map(([name]) => name));
@@ -644,7 +645,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (!(await refresh())) { settle(id, null, { phase: 'unknown' }); return; }
       const child = childOf(id);
       const now = child?.state;
-      if (child && outOfDate(child)) settle(id, seenAt.server); // another tab has changed it meanwhile
+      if (!child) return; // no longer theirs to answer for
+      if (outOfDate(child)) settle(id, seenAt.server); // another tab has changed it meanwhile
       else if (now === 'shared') settle(id, seenAt.server, { declined: false, reopened: false, message: 'This profile is shared already. Stop sharing to end that.' });
       else settle(id, seenAt.server, { declined: now !== 'already_at_club', reopened: false });
     },
