@@ -143,10 +143,10 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           // Two rows a parent could not tell apart: neither is shared by a guess.
           const alike = [...status.children, ...(view.doubted ?? [])].some((o) => o !== c && cannotTell(o, c));
           const off = row.phase === 'saving' || view.cooling;
-          const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
+          const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision, shownAs: c.shownAs };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.
           const press = (label: string, act: () => void, aside = false) => (
-            <button key={`${wording.textHash}|${c.revision}|${label}`} type="button" disabled={off} aria-label={`${label}: ${name}`} onClick={(e) => { if (!again(e)) act(); }}
+            <button key={`${wording.textHash}|${c.revision}|${c.shownAs ?? ''}|${label}`} type="button" disabled={off} aria-label={`${label}: ${name}`} onClick={(e) => { if (!again(e)) act(); }}
               style={{ ...button, ...(aside ? { marginLeft: 'auto' } : {}), opacity: off ? 0.6 : 1, cursor: off ? 'default' : 'pointer' }}>{label}</button>
           );
           const share = () => press(wording.agree, () => { void session.current?.choose(id, 'share', shown); });

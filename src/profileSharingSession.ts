@@ -33,6 +33,8 @@ export interface ProfileSharingChild {
   state: ProfileSharingState;
   /** How many choices have been made for this child here. It goes back with a choice: the server carries out none made on an older one. */
   revision: number;
+  /** Stands for how the child is named here. Goes back with a share: named otherwise since, nothing is shared. */
+  shownAs?: string;
   sharedAt: string | null;
 }
 
@@ -105,8 +107,8 @@ export type ProfileSharingAnswer =
 
 const DONE: Record<ProfileSharingChoice, readonly string[]> = { share: ['shared', 'already_at_club'], stop: ['withdrawn'] };
 
-/** What was on the screen as they pressed: the wording, and which choice for the child came last. */
-export type ProfileSharingShown = Pick<ProfileSharingWording, 'version' | 'textHash'> & Pick<ProfileSharingChild, 'revision'>;
+/** What was on the screen as they pressed: the wording, which choice for the child came last, and how the child was named. */
+export type ProfileSharingShown = Pick<ProfileSharingWording, 'version' | 'textHash'> & Pick<ProfileSharingChild, 'revision' | 'shownAs'>;
 
 /** Share one child's profile, or stop sharing it, on what is on the screen. Never throws. */
 export async function chooseProfileSharing(
@@ -117,7 +119,7 @@ export async function chooseProfileSharing(
     const res = await ask(urlOf(apiUrl, athleteId), {
       method: choice === 'share' ? 'POST' : 'DELETE',
       headers: { ...headersOf(idToken, orgId), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wordingVersion: shown.version, textHash: shown.textHash, revision: shown.revision, ...(before === null ? {} : { before }) }),
+      body: JSON.stringify({ wordingVersion: shown.version, textHash: shown.textHash, revision: shown.revision, ...(before === null ? {} : { before }), ...(choice === 'share' && shown.shownAs ? { shownAs: shown.shownAs } : {}) }),
     }, timeoutMs);
     if (res.ok) return res.body && DONE[choice].includes(res.body.state) && Number.isInteger(res.body.revision)
       ? { kind: 'saved', state: res.body.state, revision: res.body.revision } : { kind: 'unknown' };
@@ -224,7 +226,9 @@ function entriesOf(prefix: string): [string, any][] {
 /** One stays after its time is up, until a read made since has settled it. */
 const sentFor = (key: string): Pending[] => entries(sentAt(key))
   .filter((p) => typeof p.id === 'string' && (p.choice === 'share' || p.choice === 'stop')).sort((a, b) => a.until - b.until);
-const numberOf = (key: string): number => entries(numberAt(key)).reduce((n, k) => Math.max(n, k.revision), 0);
+/** The numbers other tabs were heard to keep, whether or not the browser still does. */
+const numbersHeard = new Map<string, number>();
+const numberOf = (key: string): number => entries(numberAt(key)).reduce((n, k) => Math.max(n, k.revision), numbersHeard.get(key) ?? 0);
 /** A choice sent: by this card (`own`) or another. */
 type Held = { p: Pending; own: boolean };
 /** When, by the page's own clock, a card's buttons work again after one was pressed or settled, kept for the page so that a card drawn anew keeps to it. */
@@ -767,6 +771,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
     /** Another tab has sent a choice or seen a later one: what this card shows of that child is not known until it is read again. */
     async heard(entry?: string | null, otherTab = false, written: string | boolean | null = false) { // `written`: what was put there, not taken away, whatever has become of it since
+      const numbers = `${PROFILE_SHARING_STORE}number:${cardKey.slice(0, -1)},`;
+      if (entry?.startsWith(numbers) && typeof written === 'string') {
+        const [, key, n] = /^(.*):(\d{1,9})$/.exec(entry.slice(`${PROFILE_SHARING_STORE}number:`.length)) ?? [];
+        if (key) numbersHeard.set(key, Math.max(numbersHeard.get(key) ?? 0, Number(n)));
+      }
       // A request on its way counts by what the browser tells of it: what it kept may have been cleared since.
       const ours = `${PROFILE_SHARING_STORE}sent:${cardKey.slice(0, -1)},`;
       if (!over && entry?.startsWith(ours) && typeof written === 'string') {

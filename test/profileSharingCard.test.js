@@ -2712,3 +2712,31 @@ live('one taken off by what another card read, and named again, is read again an
   await o.session.heard(list, true, kept.get(list));
   assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['a']);
 });
+
+live('a share says how the child was named on the card, and a stop does not need to', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  await o.session.choose('a', 'share', { ...o.shown('a'), shownAs: 'named-so' });
+  await o.session.choose('a', 'stop', { ...o.shown('a'), shownAs: 'named-so' });
+  assert.deepEqual(s.calls.filter((c) => c.method !== 'GET').map((c) => [c.method, JSON.parse(c.init.body).shownAs]), [['POST', 'named-so'], ['DELETE', undefined]]);
+});
+
+live('a number another tab was heard to keep still counts once the browser has let go of it', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  let give;
+  s.hooks.GET = () => new Promise((r) => { const now = s.read(); give = () => r(now); });
+  const loading = o.session.load();
+  await until(() => give);
+  const key = JSON.stringify(['https://api.test', `club${club}`, 'mum', 'a']);
+  await o.session.heard(`proslot.profileSharing.v1:number:${key}:1`, true, JSON.stringify({ revision: 1, until: Date.now() }));
+  s.hooks.GET = () => json(500, {});
+  give();
+  await loading;
+  assert.notEqual(o.view.rows?.a?.phase, 'idle');
+  s.hooks.GET = null;
+  s.set('a', 'shared');
+  await o.session.load();
+  assert.deepEqual([o.state('a'), o.view.rows.a.phase], ['shared', 'idle']);
+});
