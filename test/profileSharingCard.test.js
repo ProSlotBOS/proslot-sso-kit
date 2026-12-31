@@ -2587,3 +2587,25 @@ test('two with one name cannot be told apart where a birthday is missing from ei
   assert.deepEqual([[undefined, '2015'], ['2015', '2015'], [null, undefined], ['2014', '2015'], [null, '2015']].map(([a, b]) => cannotTell(child(a), child(b))), [true, true, true, false, false]);
   assert.equal(cannotTell(child(), { ...child(), firstName: 'Ann' }), false);
 });
+
+live('nobody is shared from a card that has not read a child another card names, until it has', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const tab = open({ orgId: `club${club}` });
+  s.set('b', 'not_shared');
+  s.hooks.GET = null;
+  const reads = [];
+  await tab.session.load();
+  s.hooks.GET = () => { reads.push(1); return json(500, {}); };
+  await o.session.heard();
+  await o.session.heard([...kept.keys()].find((k) => k.includes('list:') && k.includes(`club${club}`)), true, true);
+  if (o.view.status.children.length === 1) {
+    assert.equal(o.view.rows.a.phase, 'unknown');
+    await o.session.choose('a', 'share', o.shown('a'));
+    assert.equal(s.sent('POST'), 0);
+  }
+  s.hooks.GET = null;
+  await o.session.resumed();
+  assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.view.rows.a.phase], [['a', 'b'], 'idle']);
+});

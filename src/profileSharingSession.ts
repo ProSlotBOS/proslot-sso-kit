@@ -772,8 +772,15 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         // Named no longer: off this card until a read of its own says.
         const ids = listOf(cardKey);
         const gone = ids ? view.status.children.filter((c) => !ids.includes(c.athleteId)) : [];
-        if (!gone.length) return;
+        // Somebody new, who may have the same name as one here: nobody is shared until this card has read them too.
+        const known = new Set([...view.status.children, ...(view.doubted ?? [])].map((c) => c.athleteId));
+        const added = (ids ?? []).some((id) => !known.has(id));
+        if (!gone.length && !added) return;
         const rows = { ...view.rows };
+        if (added) for (const c of view.status.children) {
+          unsureSince.set(c.athleteId, reads);
+          if (rowOf(c.athleteId).phase !== 'saving') rows[c.athleteId] = { ...rowOf(c.athleteId), phase: 'unknown', message: null };
+        }
         for (const c of gone) { delete rows[c.athleteId]; unsureSince.set(c.athleteId, reads); }
         cool();
         show({ ...view, rows, doubted: [...(view.doubted ?? []), ...gone], status: { ...view.status, children: view.status.children.filter((c) => !gone.includes(c)) } });
