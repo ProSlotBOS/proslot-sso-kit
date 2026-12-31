@@ -2312,3 +2312,20 @@ live('a child the server says is not theirs is taken off, though the list cannot
   await o.session.choose('a', 'share', o.shown('a'));
   assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.row('a')], [['b'], undefined]);
 });
+
+live('one said not to be theirs goes from the other cards too, and an older answer does not bring them back', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open(); const other = open({ orgId: `club${club}` });
+  await o.session.load(); await other.session.load();
+  s.hooks.POST = () => json(404, { error: 'Not found', reason: 'not_found' });
+  let give;
+  s.hooks.GET = () => new Promise((r) => { const was = s.read(); give = () => r(was); });
+  const looking = o.session.resumed();
+  await until(() => give);
+  delete s.states.a;
+  s.hooks.GET = () => json(500, {});
+  await o.session.choose('a', 'share', o.shown('a'));
+  give(); await looking;
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual([o, other].map((c) => c.view.status.children.map((x) => x.athleteId)), [['b'], ['b']]);
+});

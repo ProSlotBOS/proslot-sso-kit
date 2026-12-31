@@ -665,15 +665,20 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         }
         return;
       }
-      const ok = await refresh();
-      if (over) return;
-      if (!ok && whose === family && answer.kind === 'refused' && answer.reason === 'not_found' && view.status) {
-        // The server knows no such child of theirs: not shown until a read says otherwise.
+      if (!over && whose === family && answer.kind === 'refused' && answer.reason === 'not_found' && view.status) {
+        // The server knows no such child of theirs: on no card, here or in another tab, until a read begun after this says otherwise.
         const rows = { ...view.rows };
         delete rows[id];
-        show({ ...view, rows, status: { ...view.status, children: view.status.children.filter((c) => c.athleteId !== id) } });
-        return;
+        const children = view.status.children.filter((c) => c.athleteId !== id);
+        const ids = children.map((c) => c.athleteId);
+        listed = { ids: new Set(ids), learned: ++looks };
+        lastLook.delete(key);
+        show({ ...view, rows, status: { ...view.status, children } });
+        put(listAt(cardKey), { revision: 0, until: serverNow(), ids, n: Math.random() });
+        heardHere(listAt(cardKey));
       }
+      const ok = await refresh();
+      if (over) return;
       const now = childOf(id)?.state;
       if (ok && now && DONE[choice].includes(now)) {
         settle(id, seenAt.server, { declined: false, reopened: false, message: null });
