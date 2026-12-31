@@ -102,7 +102,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
     setView(NOTHING_YET); // the last session's, where the card was hidden and is shown again
     void s.load();
     // Told only of what other tabs keep, never of this one's own.
-    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(e.key, true, e.key !== null && e.newValue !== null); };
+    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(e.key, true, e.key === null ? null : e.newValue); };
     const onLook = () => { if (document.visibilityState === 'visible') void s.resumed(); };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onLook);

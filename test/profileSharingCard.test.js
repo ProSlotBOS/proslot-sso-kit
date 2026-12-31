@@ -2660,3 +2660,55 @@ live('a share still waiting for its token is not sent once another card has name
     assert.equal(s.sent('POST'), 1);
   }
 });
+
+live('a share another tab sent counts by what the browser told of it, though its storage was cleared before this one heard', async () => {
+  for (const loaded of [true, false]) {
+    const s = server({ a: 'not_shared' });
+    const o = open();
+    if (loaded) await o.session.load();
+    const key = JSON.stringify(['https://api.test', `club${club}`, 'mum', 'a']);
+    const p = { id: 'other-tab', choice: 'share', revision: 0, until: Date.now() + 600000 };
+    const entry = [...kept.keys()].find((k) => k.includes('list:') && k.includes(`club${club}`))?.replace(/list:.*$/, '') ?? 'proslot.profileSharing.v1:';
+    await o.session.heard(`${entry}sent:${key}:other-tab`, true, JSON.stringify(p));
+    await o.session.load();
+    assert.deepEqual([o.view.rows.a.phase, o.view.rows.a.pending], ['unknown', 'share']);
+    await o.session.heard(`${entry}sent:${key}:other-tab`, true, null); // and its end
+    await o.session.load();
+    assert.equal(o.view.rows.a.phase, 'idle');
+    assert.equal(s.sent('POST'), 0);
+  }
+});
+
+live('a share waiting for its token is not sent once the child has another name on the card', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  let go = null;
+  let slow = false;
+  const o = open({ getIdToken: () => (slow ? new Promise((r) => { go = () => r(tokenFor('mum')); }) : Promise.resolve(tokenFor('mum'))) });
+  await o.session.load();
+  slow = true;
+  const sharing = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => go);
+  slow = false;
+  const read = s.read;
+  s.read = () => ({ ok: true, status: 200, json: async () => { const body = await read().json(); body.children.forEach((c) => { c.lastName = 'Same'; }); return body; } });
+  await o.session.load();
+  go();
+  await sharing;
+  assert.equal(s.sent('POST'), 0);
+});
+
+live('one taken off by what another card read, and named again, is read again and shown', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const list = [...kept.keys()].find((k) => k.includes('list:') && k.includes(`club${club}`));
+  const was = JSON.parse(kept.get(list));
+  s.hooks.GET = () => json(500, {});
+  kept.set(list, JSON.stringify({ ...was, ids: [], n: 1 }));
+  await o.session.heard(list, true, kept.get(list));
+  assert.equal(o.view.status.children.length, 0);
+  s.hooks.GET = null;
+  kept.set(list, JSON.stringify({ ...was, n: 2 }));
+  await o.session.heard(list, true, kept.get(list));
+  assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['a']);
+});

@@ -317,7 +317,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   let listed: { ids: Set<string>; learned: number } | null = null;
   const doubtedAt = new Map<string, number>(); // the last read begun when two were seen to differ about a child
   const unread = new Map<string, number>(); // named by another card and never read here: the last read begun when that was seen
-  const joinedSince = (known: Set<string>) => unread.size > 0 || [...(view.status?.children ?? []), ...(view.doubted ?? [])].some((c) => !known.has(c.athleteId));
+  /** Everybody this card knows of, by what a parent tells them apart by. */
+  const whoIsWho = () => new Map([...(view.doubted ?? []), ...(view.status?.children ?? [])].map((c) => [c.athleteId, JSON.stringify([c.firstName, c.lastName, c.born])]));
+  const changedSince = (known: Map<string, string>) => unread.size > 0 || [...whoIsWho()].some(([id, who]) => known.get(id) !== who);
   const newestOf = (id: string) => Math.max(numberOf(keyOf(id)), lastLook.get(keyOf(id))?.revision ?? 0);
 
   /** The account a card on this page has found signed in. */
@@ -609,7 +611,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     async choose(id: string, choice: ProfileSharingChoice, shown: ProfileSharingShown): Promise<void> {
       const { phase, pending } = rowOf(id);
       if ((phase === 'unknown' && pending !== choice) || (choice === 'share' && unread.size > 0) || !begin(id)) return;
-      const known0 = new Set([...view.status!.children, ...(view.doubted ?? [])].map((c) => c.athleteId));
+      const pressedOn = whoIsWho();
       const key = keyOf(id);
       const missedBefore = missed;
       const mine: Pending = { id: `${Date.now()}-${Math.random()}`, choice, revision: shown.revision, until: serverNow() + lateMs };
@@ -628,8 +630,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         return;
       }
       // The wait may have been long (a page asleep). Past its time, or settled by another tab meanwhile, it is not sent.
-      // Nor a share once somebody else is named, who may have the same name.
-      if (serverNow() > mine.until || !sentFor(key).some((p) => p.id === mine.id) || (choice === 'share' && joinedSince(known0))) {
+      // Nor a share once somebody else is named, or somebody is named otherwise: two may have the same name.
+      if (serverNow() > mine.until || !sentFor(key).some((p) => p.id === mine.id) || (choice === 'share' && changedSince(pressedOn))) {
         drop(sentAt(key) + mine.id);
         letGo(id, (h) => h.p.id === mine.id);
         heardHere(sentAt(key) + mine.id);
@@ -764,7 +766,19 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     },
 
     /** Another tab has sent a choice or seen a later one: what this card shows of that child is not known until it is read again. */
-    async heard(entry?: string | null, otherTab = false, written = false) { // `written`: put there, not taken away, whatever has become of it since
+    async heard(entry?: string | null, otherTab = false, written: string | boolean | null = false) { // `written`: what was put there, not taken away, whatever has become of it since
+      // A request on its way counts by what the browser tells of it: what it kept may have been cleared since.
+      const ours = `${PROFILE_SHARING_STORE}sent:${cardKey.slice(0, -1)},`;
+      if (!over && entry?.startsWith(ours) && typeof written === 'string') {
+        let p: any = null;
+        try { p = JSON.parse(written); } catch { /* not ours to read */ }
+        if (typeof p?.id === 'string' && entry.endsWith(`:${p.id}`) && (p.choice === 'share' || p.choice === 'stop') && Number.isInteger(p.revision) && Number.isFinite(p.until)) {
+          const key = entry.slice(`${PROFILE_SHARING_STORE}sent:`.length, -p.id.length - 1);
+          const all = held.get(key) ?? [];
+          const known = all.find((h) => h.p.id === p.id);
+          if (!known || p.until > known.p.until) held.set(key, [...all.filter((h) => h !== known), { p, own: known?.own ?? false }]);
+        }
+      }
       // What this page kept for itself, when the browser had no room, is older than what another tab has written since.
       if (otherTab && entry && [`${PROFILE_SHARING_STORE}look:`, `${PROFILE_SHARING_STORE}list:`].some((kind) => entry.startsWith(kind))) inPage.delete(entry);
       // Of another club, or another account: nothing here follows from it.
@@ -783,7 +797,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         // Somebody new, who may have the same name as one here: nobody is shared until this card has read them too.
         const known = new Set([...view.status.children, ...(view.doubted ?? [])].map((c) => c.athleteId));
         const added = (ids ?? []).filter((id) => !known.has(id));
-        if (!gone.length && !added.length) return;
+        // One taken off who is named again: read, for only that shows them.
+        if (!gone.length && !added.length) { if ((view.doubted ?? []).some((c) => ids?.includes(c.athleteId))) await catchUp(); return; }
         const rows = { ...view.rows };
         for (const id of added) unread.set(id, reads);
         if (added.length) for (const c of view.status.children) {
