@@ -28,8 +28,8 @@ export interface ProfileSharingChild {
   athleteId: string;
   firstName: string;
   lastName: string;
-  /** YYYY-MM-DD, only where two of their children have the same name. */
-  born?: string;
+  /** Only where two of their children have the same name: YYYY-MM-DD, or null where the record has no birthday. */
+  born?: string | null;
   state: ProfileSharingState;
   /** How many choices have been made for this child here. It goes back with a choice: the server carries out none made on an older one. */
   revision: number;
@@ -40,6 +40,8 @@ export interface ProfileSharingStatus {
   enabled: boolean;
   wording: ProfileSharingWording;
   children: ProfileSharingChild[];
+  /** The server's own time as it began to look, in ms: this answer is at least that new. */
+  now?: number;
 }
 
 const STATES: readonly string[] = ['shared', 'not_shared', 'withdrawn', 'already_at_club'];
@@ -81,7 +83,7 @@ export async function readProfileSharing(apiUrl: string, idToken: string, orgId:
     if (enabled === false) return { kind: 'off' };
     if (enabled !== true || !wording || !TEXTS.every((k) => typeof wording[k] === 'string' && wording[k]) || !Array.isArray(children)) return { kind: 'failed' };
     if (!children.every((c: any) => c && typeof c.athleteId === 'string' && c.athleteId && STATES.includes(c.state) && Number.isInteger(c.revision))) return { kind: 'failed' };
-    return { kind: 'ok', status: { enabled: true, wording, children } };
+    return { kind: 'ok', status: { enabled: true, wording, children, ...(Number.isFinite(res.body.now) ? { now: res.body.now } : {}) } };
   } catch {
     return { kind: 'failed' };
   }
@@ -178,7 +180,8 @@ export const PROFILE_SHARING_STORE = 'proslot.profileSharing.v1:';
 /** Each request is an entry of its own, and so is each child's number: two tabs never write over one another's. */
 const sentAt = (key: string) => `${PROFILE_SHARING_STORE}sent:${key}:`;
 const numberAt = (key: string) => `${PROFILE_SHARING_STORE}number:${key}`;
-const DAY_MS = 24 * 60 * 60_000;
+/** What nobody came back to is thrown away after this long. Nothing is decided by it. */
+const LITTER_MS = 90 * 24 * 60 * 60_000;
 const inPage = new Map<string, string>(); // where the browser keeps nothing for us
 const store = (): Storage | null => { try { return globalThis.localStorage ?? null; } catch { return null; } };
 /** False when only this page has it: no other tab, nor this one reloaded, will know. */
@@ -192,7 +195,7 @@ function drop(name: string) {
   inPage.delete(name);
   try { store()?.removeItem(name); } catch { /* not allowed */ }
 }
-/** The entries under this name. One a day past its time is thrown away: nobody came back to it. */
+/** The entries under this name. One long past its time is thrown away. */
 function entries(prefix: string): any[] {
   const names = new Set([...inPage.keys()].filter((n) => n.startsWith(prefix)));
   const s = store();
@@ -201,18 +204,20 @@ function entries(prefix: string): any[] {
   for (const name of names) {
     let value: any = null;
     try { value = JSON.parse(inPage.get(name) ?? s?.getItem(name) ?? 'null'); } catch { /* not ours to read */ }
-    if (Number.isInteger(value?.revision) && value.until + DAY_MS > Date.now()) found.push(value); else drop(name);
+    if (Number.isInteger(value?.revision) && value.until + LITTER_MS > Date.now()) found.push(value); else drop(name);
   }
   return found;
 }
 /** One stays after its time is up, until a read made since has settled it. */
 const sentFor = (key: string): Pending[] => entries(sentAt(key))
   .filter((p) => typeof p.id === 'string' && (p.choice === 'share' || p.choice === 'stop')).sort((a, b) => a.until - b.until);
-const numberOf = (key: string): number => entries(numberAt(key)).reduce((n, k) => Math.max(n, k.until > Date.now() ? k.revision : 0), 0);
-/** A choice sent: by this card (`own`) or another tab. Its time is up `left` ms after `since`. */
-type Held = { p: Pending; own: boolean; since: number; left: number };
+const numberOf = (key: string): number => entries(numberAt(key)).reduce((n, k) => Math.max(n, k.revision), 0);
+/** A choice sent: by this card (`own`) or another. */
+type Held = { p: Pending; own: boolean };
 /** When a card's buttons work again after one was pressed or settled, kept for the page so that a card drawn anew keeps to it. */
 const coolUntil = new Map<string, number>();
+/** The cards on this page, by how each is told of an entry another has written or taken away. */
+const onThisPage = new Map<(entry: string) => void, string>();
 /** What was last told of a child, so that a change is told once, however many requests asked for it. */
 const told = new Map<string, string>();
 
@@ -237,14 +242,17 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   // Reads are numbered as they begin. What is known of a child is replaced by a later choice, or by a later look at the same one.
   let reads = 0;
   let lastRead = 0;
+  // The server's time, as near as can be told and never early: a device's clock can be set, and a page's stops while it sleeps.
+  let seenAt = { server: Date.now(), page: performance.now(), device: Date.now() };
+  const serverNow = () => seenAt.server + Math.max(performance.now() - seenAt.page, Date.now() - seenAt.device);
   const knownAt = new Map<string, number>();
   // Rows that could not be looked into, and the last read begun by then: only one begun later settles them.
   const unsureSince = new Map<string, number>();
   // Every choice this card has sent, or seen another tab send, and not seen the end of: they count whether or not the browser still
-  // keeps them. `left` is timed on a clock nobody can set.
+  // keeps them.
   const held = new Map<string, Held[]>();
-  const hold = (id: string, p: Pending, own: boolean, left = p.until - Date.now()) =>
-    held.set(id, [...(held.get(id) ?? []).filter((h) => h.p.id !== p.id), { p, own, since: performance.now(), left }]);
+  const hold = (id: string, p: Pending, own: boolean) =>
+    held.set(id, [...(held.get(id) ?? []).filter((h) => h.p.id !== p.id), { p, own }]);
   const letGo = (id: string, gone: (h: Held) => boolean) => held.set(id, (held.get(id) ?? []).filter((h) => !gone(h)));
 
   const show = (next: ProfileSharingView) => { if (over) return; view = next; options.onView(view); };
@@ -285,17 +293,20 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   /**
    * The last choice for this child still unanswered. One is settled once there has been a choice after it was made (its own, or a
    * later one: the server then refuses it), and once a read that began after its time was up does not show it (`readAt`, by
-   * performance.now(); null: no such read). `already_at_club` is reached with no new number.
+   * the server's clock; null: no such read). `already_at_club` is reached with no new number.
    */
   const stillPending = (child: ProfileSharingChild, readAt: number | null): Pending | null => {
     const key = keyOf(child.athleteId);
     let last: Pending | null = null;
     let done = false;
-    for (const p of sentFor(key)) if (!held.get(child.athleteId)?.some((h) => h.p.id === p.id)) hold(child.athleteId, p, false);
+    for (const p of sentFor(key)) {
+      const known = held.get(child.athleteId)?.find((h) => h.p.id === p.id);
+      if (!known || p.until > known.p.until) hold(child.athleteId, p, known?.own ?? false); // it gets longer as it is sent
+    }
     for (const h of held.get(child.athleteId) ?? []) {
       const { p } = h;
       const settled = child.revision > p.revision || (child.revision === p.revision && DONE[p.choice].includes(child.state))
-        || (readAt !== null && readAt > h.since + h.left);
+        || (readAt !== null && readAt > p.until);
       if (!settled) { if (!last || p.until >= last.until) last = p; continue; }
       letGo(child.athleteId, (x) => x === h);
       drop(sentAt(key) + p.id);
@@ -330,9 +341,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const mine = ++reads;
     const idToken = await token();
     if (over || !idToken) return false;
-    const begun = performance.now();
     const read = await readProfileSharing(apiUrl, idToken, orgId, timeoutMs);
     if (over || read.kind === 'failed') return false;
+    const begun = read.kind === 'ok' ? read.status.now ?? Date.now() : 0;
+    if (read.kind === 'ok') seenAt = { server: begun, page: performance.now(), device: Date.now() };
     const newest = mine > lastRead;
     if (read.kind === 'off') {
       if (newest) { lastRead = mine; show(NOTHING); }
@@ -370,14 +382,16 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   };
 
   /** One read for however many changes other tabs report at once, and one more if another came while it was on its way. */
-  let catching = false;
+  let catching: Promise<boolean> | null = null;
   let again = false;
   const catchUp = async (): Promise<boolean> => {
-    if (catching) { again = true; return true; } // the one on its way says how it went
-    catching = true;
-    let ok = false;
-    try { do { again = false; ok = await refresh(); } while (again && !over); } finally { catching = false; }
-    return ok;
+    if (catching) { again = true; return catching; }
+    catching = (async () => {
+      let ok = false;
+      try { do { again = false; ok = await refresh(); } while (again && !over); } finally { catching = null; }
+      return ok;
+    })();
+    return catching;
   };
 
   const begin = (id: string) => {
@@ -394,10 +408,14 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (change.phase === 'unknown') unsureSince.set(id, reads);
     const sent = stillPending(child, readAt);
     cool();
-    setRow(id, { ...change, phase: sent || outOfDate(child) ? 'unknown' : 'idle', pending: sent?.choice ?? null, ...(change.phase && !sent ? { phase: change.phase } : {}) });
+    // Only of the last try: an earlier one may still be carried out.
+    const message = sent && change.message ? 'The last try did not go through. An earlier one may still.' : change.message;
+    setRow(id, { ...change, ...(message === undefined ? {} : { message }), phase: sent || outOfDate(child) ? 'unknown' : 'idle', pending: sent?.choice ?? null, ...(change.phase && !sent ? { phase: change.phase } : {}) });
   };
 
-  return {
+  /** The other cards on this page for the same account and club: a browser tells only other tabs of an entry. */
+  const heardHere = (entry: string) => { for (const [other, of] of [...onThisPage]) if (other !== hear && of === cardKey) other(entry); };
+  const session = {
     /** The first read. Nothing is shown when it fails. */
     async load() { await refresh(); },
 
@@ -406,31 +424,36 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const { phase, pending } = rowOf(id);
       if ((phase === 'unknown' && pending !== choice) || !begin(id)) return;
       const key = keyOf(id);
-      const mine: Pending = { id: `${Date.now()}-${Math.random()}`, choice, revision: shown.revision, until: Date.now() + lateMs };
+      const mine: Pending = { id: `${Date.now()}-${Math.random()}`, choice, revision: shown.revision, until: serverNow() + lateMs };
       // Kept before anything is waited for, so that no other tab confirms "Do not share" meanwhile. A share nobody else would know
       // of is not sent; a stop always is.
       const known = put(sentAt(key) + mine.id, mine);
+      heardHere(sentAt(key) + mine.id);
       const idToken = known || choice === 'stop' ? await token() : null;
       if (over || !idToken) {
         drop(sentAt(key) + mine.id);
+        heardHere(sentAt(key) + mine.id);
         settle(id, null, { message: known || choice === 'stop' ? SIGNED_OUT : NOT_KEPT });
         return;
       }
       // The wait may have been long (a page asleep). Past its time, or settled by another tab meanwhile, it is not sent.
-      if (Date.now() > mine.until || !sentFor(key).some((p) => p.id === mine.id)) {
+      if (serverNow() > mine.until || !sentFor(key).some((p) => p.id === mine.id)) {
         drop(sentAt(key) + mine.id);
+        heardHere(sentAt(key) + mine.id);
         const seen = await refresh();
         settle(id, null, { message: TOO_LATE, ...(seen ? {} : { phase: 'unknown' as const }) });
         return;
       }
-      mine.until = Date.now() + lateMs;
+      mine.until = serverNow() + timeoutMs + lateMs;
       put(sentAt(key) + mine.id, mine);
-      hold(id, mine, true, lateMs);
+      hold(id, mine, true);
+      heardHere(sentAt(key) + mine.id);
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
       if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
       if (answer.kind === 'refused') letGo(id, (h) => h.p.id === mine.id);
       if (answer.kind === 'saved') noted(id, answer.revision);
+      if (answer.kind !== 'unknown') heardHere(sentAt(key) + mine.id);
       cool();
       if (over) return;
       const old = childOf(id);
@@ -443,38 +466,34 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
           tell(id, answer.state, answer.revision);
         } else {
           // Somebody has chosen again since, here or in another tab: what stands now is the server's to say.
-          const looked = performance.now();
           const seen = await refresh();
-          settle(id, seen ? looked : null, { declined: false, reopened: false, message: null, ...(seen ? {} : { phase: 'unknown' as const }) });
+          settle(id, seen ? seenAt.server : null, { declined: false, reopened: false, message: null, ...(seen ? {} : { phase: 'unknown' as const }) });
         }
         return;
       }
-      const readAt = performance.now();
       const ok = await refresh();
       const now = childOf(id)?.state;
       if (ok && now && DONE[choice].includes(now)) {
-        settle(id, readAt, { declined: false, reopened: false, message: null });
+        settle(id, seenAt.server, { declined: false, reopened: false, message: null });
         tell(id, now, childOf(id)!.revision); // another tab may have settled the request, and told only its own page
         return;
       }
-      settle(id, ok ? readAt : null, { message: answer.kind === 'refused' ? answer.message : null, ...(ok ? {} : { phase: 'unknown' as const }) });
+      settle(id, ok ? seenAt.server : null, { message: answer.kind === 'refused' ? answer.message : null, ...(ok ? {} : { phase: 'unknown' as const }) });
     },
 
     /** "Do not share" saves nothing, so it is only said once the server confirms that nothing is shared. */
     async decline(id: string) {
       if (rowOf(id).phase === 'unknown' || !begin(id)) return;
-      const readAt = performance.now();
       if (!(await refresh())) { settle(id, null, { phase: 'unknown' }); return; }
       const now = childOf(id)?.state;
-      if (now === 'shared') settle(id, readAt, { declined: false, reopened: false, message: 'This profile is shared already. Stop sharing to end that.' });
-      else settle(id, readAt, { declined: now !== 'already_at_club', reopened: false });
+      if (now === 'shared') settle(id, seenAt.server, { declined: false, reopened: false, message: 'This profile is shared already. Stop sharing to end that.' });
+      else settle(id, seenAt.server, { declined: now !== 'already_at_club', reopened: false });
     },
 
     /** Look again at a row that is not known. */
     async check(id: string) {
       if (!begin(id)) return;
-      const readAt = performance.now();
-      if (await refresh()) settle(id, readAt); else settle(id, null, { phase: 'unknown' });
+      if (await refresh()) settle(id, seenAt.server); else settle(id, null, { phase: 'unknown' });
     },
 
     /** The step between "Stopped" and sharing again. */
@@ -527,6 +546,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     },
 
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */
-    end() { over = true; },
+    end() { over = true; onThisPage.delete(hear); },
   };
+  const hear = (entry: string) => { void session.heard(entry); };
+  onThisPage.set(hear, cardKey);
+  return session;
 }

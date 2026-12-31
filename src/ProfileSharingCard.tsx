@@ -114,7 +114,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
         {status.children.map((c) => {
           const row = rows[c.athleteId] || IDLE;
           const id = c.athleteId;
-          const name = ([c.firstName, c.lastName].filter(Boolean).join(' ') || 'Your child') + (c.born ? `, born ${c.born}` : '');
+          const name = ([c.firstName, c.lastName].filter(Boolean).join(' ') || 'Your child') + (c.born ? `, born ${c.born}` : c.born === null ? ', no birthday on file' : '');
           const off = row.phase === 'saving' || view.cooling;
           const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.

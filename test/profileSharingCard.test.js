@@ -15,13 +15,14 @@ const tokenFor = (uid) => [b64({ alg: 'none' }), b64({ user_id: uid, sub: uid })
 const wording = { version: 'v1', textHash: 'h1', final: false, club: 'Club A', title: 'Share with Club A?', body: 'Club A {club}', agree: 'Share', decline: 'Do not share', withdraw: 'Stop' };
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 const realFetch = globalThis.fetch;
+const realNow = Date.now; // the server's clock, whatever the device's is set to
 const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i += 1) await new Promise((r) => setTimeout(r, 2)); assert.ok(ok(), 'did not happen'); };
 
 /** A server that holds the states, with a hook per method that may answer or break instead. */
 function server(states, hooks = {}) {
   const s = { states: { ...states }, enabled: true, wording, calls: [], hooks };
   s.rev = {};
-  s.read = () => json(200, { enabled: s.enabled, wording: s.wording, children: Object.entries(s.states).map(([athleteId, state]) => ({ athleteId, firstName: 'Kid', lastName: athleteId, state, revision: s.rev[athleteId] || 0, sharedAt: null })) });
+  s.read = () => json(200, { now: realNow(), enabled: s.enabled, wording: s.wording, children: Object.entries(s.states).map(([athleteId, state]) => ({ athleteId, firstName: 'Kid', lastName: athleteId, state, revision: s.rev[athleteId] || 0, sharedAt: null })) });
   s.set = (id, state) => { s.states[id] = state; s.rev[id] = (s.rev[id] || 0) + 1; };
   // As the API: the same again changes nothing, and a share made on an older choice is refused.
   s.apply = (id, method, sent = null) => {
@@ -242,7 +243,7 @@ live('a lost choice can be repeated, and one that can no longer be carried out s
   s.hooks.POST = undefined;
   await o.session.choose('a', 'share', o.shown('a'));
   assert.deepEqual([o.state('a'), o.row('a').phase, o.row('a').pending], ['shared', 'idle', null]);
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 120));
   await o.session.check('b');
   assert.deepEqual([o.state('b'), o.row('b').phase], ['not_shared', 'idle']);
 });
@@ -355,7 +356,7 @@ live('a refused retry does not settle the choice before it, and what someone els
   s.hooks.POST = () => json(429, { error: 'Too many.' });
   s.hooks.GET = () => json(500, {});
   await o.session.choose('a', 'share', o.shown('a'));
-  assert.deepEqual([o.row('a').phase, o.row('a').message], ['unknown', 'Too many.']);
+  assert.deepEqual([o.row('a').phase, o.row('a').message], ['unknown', 'The last try did not go through. An earlier one may still.']);
   // The other parent shared and stopped: the lost choice can no longer be carried out, and is not reported as this parent's.
   s.hooks.GET = undefined;
   s.set('a', 'shared'); s.set('a', 'withdrawn');
@@ -698,7 +699,7 @@ live('a choice kept from before a reload stays not known past its time, until a 
   let signedIn = true;
   const tab = await anotherTab({ getIdToken: async () => (signedIn ? tokenFor('mum') : null) });
   await tab.session.load();
-  await new Promise((r) => setTimeout(r, 60));
+  await new Promise((r) => setTimeout(r, 120));
   signedIn = false;
   await tab.session.choose('a', 'share', tab.shown('a'));
   assert.equal(tab.row('a').phase, 'unknown');
@@ -913,8 +914,13 @@ live('setting the device clock forward does not settle a share', async () => {
   await o.session.choose('a', 'share', o.shown('a'));
   const now = Date.now;
   Date.now = () => now() + 60 * 60_000;
-  try { await o.session.check('a'); } finally { Date.now = now; }
-  assert.deepEqual([o.row('a').phase, o.row('a').pending], ['unknown', 'share']);
+  try {
+    await o.session.check('a');
+    assert.deepEqual([o.row('a').phase, o.row('a').pending], ['unknown', 'share']);
+    const reloaded = await anotherTab();
+    await reloaded.session.load();
+    assert.deepEqual([reloaded.row('a').phase, reloaded.row('a').pending], ['unknown', 'share']);
+  } finally { Date.now = now; }
 });
 
 live('a page looked at again that cannot be read says nothing of any child until it can', async () => {
@@ -927,4 +933,51 @@ live('a page looked at again that cannot be read says nothing of any child until
   s.hooks.GET = undefined;
   await o.session.check('a');
   assert.equal(o.row('a').phase, 'idle');
+});
+
+live('a share another tab saw waiting for the sign-in is given its full time once it is sent', async () => {
+  const s = server({ a: 'not_shared' });
+  let give;
+  const o = open({ lateMs: 100, timeoutMs: 1000, getIdToken: () => (give === undefined ? Promise.resolve(tokenFor('mum')) : new Promise((r) => { give = r; })) });
+  await o.session.load();
+  give = null;
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => give);
+  const tab = await anotherTab();
+  await tab.session.load();
+  await new Promise((r) => setTimeout(r, 60));
+  let cut;
+  s.hooks.POST = () => new Promise((_, no) => { cut = () => no(new Error('cut off')); });
+  give(tokenFor('mum'));
+  await until(() => cut);
+  await new Promise((r) => setTimeout(r, 60)); // past the time it had while waiting
+  await tab.session.check('a');
+  assert.deepEqual([tab.row('a').phase, tab.row('a').pending], ['unknown', 'share']);
+  o.session.end();
+  cut(); await sending;
+});
+
+live('a card drawn anew on the page is told when the one before it never sent its share', async () => {
+  server({ a: 'not_shared' });
+  let give;
+  const o = open({ timeoutMs: 1000, getIdToken: () => (give === undefined ? Promise.resolve(tokenFor('mum')) : new Promise((r) => { give = r; })) });
+  await o.session.load();
+  give = null;
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => give);
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  assert.deepEqual([next.row('a').phase, next.row('a').pending], ['unknown', 'share']);
+  o.session.end();
+  give(tokenFor('mum')); await sending;
+  await until(() => next.row('a').phase === 'idle');
+});
+
+live('two readings asked for at once both hear that it failed', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.GET = () => json(500, {});
+  await Promise.all([o.session.resumed(), o.session.resumed()]);
+  assert.deepEqual([o.row('a').phase, o.row('b').phase], ['unknown', 'unknown']);
 });
