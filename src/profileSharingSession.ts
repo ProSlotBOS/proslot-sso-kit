@@ -298,27 +298,43 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     show(NOTHING);
   };
 
-  /** A token for the account on the screen and no other: the site may have signed in someone else since it was drawn. */
-  const token = async () => {
+  /** Which account is there now cannot be told: nobody's children are shown until it can. */
+  const nobody = () => {
+    atScreen = { uid: '', seen: atScreen.seen + 1 };
+    for (const seen of [...accountSeen]) seen('');
+    accountIs('');
+  };
+  const askToken = async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const before = atScreen.seen;
     try {
-      const idToken = await Promise.race([
+      return await Promise.race([
         options.getIdToken(), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
-      ]);
-      const whose = idToken ? uidOfToken(idToken) : null;
-      if (whose && whose !== atScreen.uid) {
-        if (atScreen.seen !== before) return null; // asked for before another account was seen, and answered after
-        // Somebody else is at the screen now: another family's children are not for them to see, on this card or any other.
-        atScreen = { uid: whose, seen: before + 1 };
-        for (const seen of [...accountSeen]) seen(whose);
-      }
-      return idToken && whose === uid ? idToken : null;
+      ]) || null;
     } catch {
       return null;
     } finally {
       clearTimeout(timer);
     }
+  };
+  /** A token for the account on the screen and no other: the site may have signed in someone else since it was drawn. */
+  const token = async () => {
+    for (let asked = 1; asked <= 3; asked += 1) {
+      const before = atScreen.seen;
+      const idToken = await askToken();
+      const whose = idToken ? uidOfToken(idToken) : null;
+      if (!whose && asked > 1) break;
+      if (!whose) return null;
+      if (whose !== atScreen.uid) {
+        // Asked for before another account was seen, and answered after: either may be the one there now, so it is asked again.
+        if (atScreen.seen !== before) continue;
+        // Somebody else is at the screen now: another family's children are not for them to see, on this card or any other.
+        atScreen = { uid: whose, seen: before + 1 };
+        for (const seen of [...accountSeen]) seen(whose);
+      }
+      return whose === uid ? idToken : null;
+    }
+    nobody();
+    return null;
   };
 
   /** The server has shown this number for the child: a read with an older one is out of date, in every tab. `instead`: the entries it takes the place of, given up for the room when the browser has none. */
@@ -526,6 +542,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs, choice === 'share' ? Math.floor(mine.until - lateMs / 2) : null);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
       // The number it made is kept first: no other tab may see the choice gone with nothing to show for it.
+      // Another tab may have read past it: what it saw is not known here.
+      const readElsewhere = answer.kind === 'saved' && numberOf(key) >= answer.revision && lastLook.get(key)?.revision !== answer.revision;
       if (answer.kind === 'saved') noted(id, answer.revision, [sentAt(key) + mine.id]);
       if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
       if (answer.kind !== 'unknown') letGo(id, (h) => h.p.id === mine.id);
@@ -541,7 +559,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (answer.kind === 'saved' && old) {
         // The club may have taken the child off since, which makes no new number: a read that says otherwise is asked again.
         const look = lastLook.get(key);
-        const disputed = (old.revision === answer.revision && (old.state !== answer.state || split.has(id))) || (look?.revision === answer.revision && look.state !== answer.state);
+        const disputed = readElsewhere || (old.revision === answer.revision && (old.state !== answer.state || split.has(id))) || (look?.revision === answer.revision && look.state !== answer.state);
         if (answer.revision >= Math.max(old.revision, numberOf(key)) && !disputed) {
           unsureSince.delete(id);
           split.delete(id);
@@ -643,8 +661,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const read = await catchUp();
     if (whose !== family) return; // somebody else has signed in: not theirs to be told
     const now = childOf(id);
-    const disputed = now && now.revision === answer.revision && now.state !== answer.state;
-    if (!read || !now) { if (!disputed) tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
+    const look = now ?? lastLook.get(keyOf(id));
+    const disputed = look && look.revision === answer.revision && look.state !== answer.state;
+    if (!read || !now) { if (disputed) owed.set(id, answer.state); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
   };
   const hear = (entry: string) => { void session.heard(entry); };
   onThisPage.set(hear, cardKey);

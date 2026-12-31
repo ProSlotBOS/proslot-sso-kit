@@ -1437,11 +1437,13 @@ live('a card for the next account takes down one still there for the last, and w
   const s = server({ a: 'not_shared' });
   let give;
   let hold = false;
-  const mum = open({ timeoutMs: 1000, getIdToken: () => (hold ? new Promise((r) => { give = () => r(tokenFor('mum')); }) : Promise.resolve(tokenFor('mum'))) });
+  let there = 'mum';
+  const mum = open({ timeoutMs: 1000, getIdToken: () => (hold ? new Promise((r) => { give = () => { hold = false; r(tokenFor('mum')); }; }) : Promise.resolve(tokenFor(there))) });
   await mum.session.load();
   hold = true;
   const saving = mum.session.choose('a', 'share', mum.shown('a'));
   await until(() => give);
+  there = 'dad';
   const dad = open({ orgId: `club${club}`, uid: 'dad', getIdToken: async () => tokenFor('dad') });
   await dad.session.load();
   assert.equal(mum.view.status, null);
@@ -1490,4 +1492,65 @@ test('a child the club took off after a choice is not said to have none', () => 
   const row = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
   assert.equal(profileSharingText({ state: 'not_shared', revision: 0 }, row, 'Club A'), 'Not shared. You have not chosen yet.');
   assert.equal(profileSharingText({ state: 'not_shared', revision: 1 }, row, 'Club A'), 'Not shared with Club A.');
+});
+
+live('two answers about who is signed in that cross are asked again, and nobody is shown until one stands', async () => {
+  const s = server({ a: 'not_shared' });
+  const gives = [];
+  let answer;
+  s.hooks.GET = () => new Promise((r) => { answer = () => r(s.read()); });
+  let later = 'dad';
+  const o = open({ timeoutMs: 1000, getIdToken: () => (gives.length < 2 ? new Promise((r) => { gives.push(r); }) : Promise.resolve(later && tokenFor(later))) });
+  // Another account was here before, so that either of the two is a change.
+  s.hooks.GET = null;
+  const before = open({ uid: 'aunt', getIdToken: async () => tokenFor('aunt') });
+  await before.session.load(); before.session.end();
+  s.hooks.GET = () => new Promise((r) => { answer = () => r(s.read()); });
+  const first = o.session.load();
+  const second = o.session.load();
+  gives[0](tokenFor('mum'));
+  await until(() => answer);
+  gives[1](tokenFor('dad'));
+  await second;
+  answer(); await first;
+  assert.equal(o.view.status, null);
+  o.session.end();
+  later = null;
+});
+
+live('a late answer another tab has read past is looked at again', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const tab = await anotherTab();
+  await tab.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  s.states.a = 'not_shared';
+  await tab.session.resumed();
+  answer(); await saving;
+  assert.deepEqual([o.state('a'), o.changes], ['not_shared', []]);
+  o.session.end(); tab.session.end();
+});
+
+live('a late answer for a card drawn anew is not told against what this page has read', async () => {
+  const s = server({ a: 'not_shared' });
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const late = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  s.states.a = 'not_shared';
+  await first.session.resumed();
+  first.session.end();
+  s.hooks.GET = () => json(500, {});
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  answer(); await late;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([first.changes, next.changes], [[], []]);
+  next.session.end();
 });
