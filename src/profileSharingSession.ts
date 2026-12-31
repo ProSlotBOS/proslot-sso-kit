@@ -162,6 +162,7 @@ export interface ProfileSharingView {
 const ROW: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
 const NOTHING: ProfileSharingView = { status: null, rows: {}, cooling: false };
 const NOT_KEPT = 'Your browser is not letting this site save what it needs to share safely. Allow storage for this site, or use another browser.';
+const TOO_LATE = 'That took too long, so nothing was sent. Choose again.';
 const SIGNED_OUT = 'We could not confirm that you are signed in to this account. Sign in again to continue.';
 
 /**
@@ -234,6 +235,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const knownAt = new Map<string, number>();
   // Rows that could not be looked into, and the last read begun by then: only one begun later settles them.
   const unsureSince = new Map<string, number>();
+  // What this card sent and has not seen the end of, whoever else has: the site is told by the card that asked.
+  const asked = new Map<string, Pending>();
 
   const show = (next: ProfileSharingView) => { if (over) return; view = next; options.onView(view); };
   const rowOf = (id: string) => view.rows[id] || ROW;
@@ -279,10 +282,12 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const key = keyOf(child.athleteId);
     let last: Pending | null = null;
     let done = false;
+    const isSettled = (p: Pending) => child.revision > p.revision || (child.revision === p.revision && DONE[p.choice].includes(child.state))
+      || (readAt !== null && readAt > p.until);
+    const mine = asked.get(child.athleteId);
+    if (mine && isSettled(mine)) { asked.delete(child.athleteId); done = DONE[mine.choice].includes(child.state); }
     for (const p of sentFor(key)) {
-      const settled = child.revision > p.revision || (child.revision === p.revision && DONE[p.choice].includes(child.state))
-        || (readAt !== null && readAt > p.until);
-      if (!settled) { last = p; continue; }
+      if (!isSettled(p)) { last = p; continue; }
       drop(sentAt(key) + p.id);
       done = done || DONE[p.choice].includes(child.state);
     }
@@ -397,9 +402,20 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         settle(id, null, { message: known || choice === 'stop' ? SIGNED_OUT : NOT_KEPT });
         return;
       }
+      // The wait may have been long (a page asleep). Past its time, or settled by another tab meanwhile, it is not sent.
+      if (Date.now() > mine.until || !sentFor(key).some((p) => p.id === mine.id)) {
+        drop(sentAt(key) + mine.id);
+        const seen = await refresh();
+        settle(id, null, { message: TOO_LATE, ...(seen ? {} : { phase: 'unknown' as const }) });
+        return;
+      }
+      mine.until = Date.now() + lateMs;
+      put(sentAt(key) + mine.id, mine);
+      asked.set(id, mine);
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
       if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
+      if (answer.kind === 'refused' && asked.get(id) === mine) asked.delete(id);
       if (answer.kind === 'saved') noted(id, answer.revision);
       cool();
       if (over) return;
@@ -465,7 +481,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         const row = rowOf(c.athleteId);
         if (row.phase === 'saving') continue; // its own request settles it
         const pending = stillPending(c, null)?.choice ?? null;
-        behind = behind || c.revision < numberOf(keyOf(c.athleteId));
+        // Its entry gone does not make a row known: only a read does.
+        if (row.phase === 'unknown' && !pending && !unsureSince.has(c.athleteId)) unsureSince.set(c.athleteId, reads);
+        behind = behind || (!pending && row.phase === 'unknown') || c.revision < numberOf(keyOf(c.athleteId));
         const phase = pending || outOfDate(c) ? 'unknown' as const : 'idle' as const;
         if (phase === row.phase && pending === row.pending) continue;
         rows[c.athleteId] = { ...row, phase, pending };

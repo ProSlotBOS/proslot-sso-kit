@@ -20,7 +20,7 @@
  * What it reads and saves, and what it says when an answer is lost, is ./profileSharingSession.ts.
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PROFILE_SHARING_STORE, createProfileSharingSession } from './profileSharingSession.js';
 import type { ProfileSharingChild, ProfileSharingRow, ProfileSharingState, ProfileSharingView } from './profileSharingSession.js';
 
@@ -65,13 +65,16 @@ export function ProfileSharingCard(props: ProfileSharingCardProps) {
   return <OneFamilysCard key={JSON.stringify([apiUrl, orgId, userKey])} {...props} userKey={userKey} />;
 }
 
+const useCommitEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect; // a layout effect warns in a prerender
+
 function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: ProfileSharingCardProps & { userKey: string }) {
   const [view, setView] = useState<ProfileSharingView>({ status: null, rows: {}, cooling: false });
   const session = useRef<ReturnType<typeof createProfileSharingSession> | null>(null);
   const latest = useRef({ getIdToken, onChange }); // usually inline arrows
   latest.current = { getIdToken, onChange };
 
-  useEffect(() => {
+  // Ended as the card leaves the screen, not some time after: nothing of the last account is sent once another is shown.
+  useCommitEffect(() => {
     const s = createProfileSharingSession({
       apiUrl, orgId, uid: userKey, onView: setView,
       getIdToken: () => latest.current.getIdToken(),

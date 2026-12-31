@@ -807,3 +807,43 @@ live('the card that sent a share tells the site of it, though another tab settle
   mine(); await sending;
   assert.deepEqual(o.changes, [['a', 'shared']]);
 });
+
+live('an unknown row stays so when its entry is gone, until the server has been read', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  kept.clear();
+  s.hooks.GET = () => json(500, {});
+  await o.session.heard();
+  assert.equal(o.row('a').phase, 'unknown');
+  s.apply('a', 'POST');
+  s.hooks.GET = undefined;
+  await o.session.heard();
+  assert.deepEqual([o.state('a'), o.row('a').phase, o.changes], ['shared', 'idle', [['a', 'shared']]]);
+});
+
+live('a share whose time ran out while it waited for the sign-in is not sent', async () => {
+  const s = server({ a: 'not_shared' });
+  let slow = false;
+  const o = open({ lateMs: 20, timeoutMs: 1000, getIdToken: () => new Promise((r) => { setTimeout(() => r(tokenFor('mum')), slow ? 50 : 0); }) });
+  await o.session.load();
+  slow = true;
+  await o.session.choose('a', 'share', o.shown('a'));
+  assert.deepEqual([s.sent('POST'), o.state('a'), o.row('a').phase], [0, 'not_shared', 'idle']);
+  assert.match(o.row('a').message, /nothing was sent/);
+});
+
+live('the card that sent a share tells the site when it lands late and another tab sees it first', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.apply('a', 'POST');
+  const tab = await anotherTab();
+  await tab.session.load();
+  await o.session.heard();
+  assert.deepEqual([o.state('a'), o.changes], ['shared', [['a', 'shared']]]);
+});
