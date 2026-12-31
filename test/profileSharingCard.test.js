@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import { fetchProfileSharing, chooseProfileSharing, createProfileSharingSession, uidOfToken } from '../dist/profileSharingSession.js';
 import { ProfileSharingCard, profileSharingText } from '../dist/ProfileSharingCard.js';
 
+// The tab's own storage, as a browser has it.
+const kept = new Map();
+globalThis.sessionStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, String(v)); }, removeItem: (k) => { kept.delete(k); } };
 const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
 const tokenFor = (uid) => [b64({ alg: 'none' }), b64({ user_id: uid, sub: uid }), 'x'].join('.');
 const wording = { version: 'v1', textHash: 'h1', final: false, club: 'Club A', title: 'Share with Club A?', body: 'Club A {club}', agree: 'Share', decline: 'Do not share', withdraw: 'Stop' };
@@ -24,7 +27,7 @@ function server(states, hooks = {}) {
   s.apply = (id, method, sent = null) => {
     const want = method === 'POST' ? 'shared' : 'withdrawn';
     if (s.states[id] !== want) {
-      if (want === 'shared' && sent !== null && sent !== (s.rev[id] || 0)) return json(409, { error: 'This choice has changed.', reason: 'choice_changed' });
+      if (sent !== null && sent !== (s.rev[id] || 0)) return json(409, { error: 'This choice has changed.', reason: 'choice_changed' });
       s.set(id, want);
     }
     return json(200, { state: want, revision: s.rev[id] });
@@ -378,4 +381,103 @@ live('an older read that comes last neither hides newer news nor leaves a row sa
     assert.notEqual(o.row('a').phase, 'saving');
     assert.equal(o.row('a').declined, false);
   }
+});
+
+live('a card put back does not believe a read from before the save that the first one confirmed', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  let answer;
+  s.hooks.POST = () => new Promise((r) => { answer = () => r(s.apply('a', 'POST')); });
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  o.session.end();
+  const old = s.read();
+  let give;
+  s.hooks.GET = () => new Promise((r) => { give = () => r(old); });
+  const back = open({ orgId: `club${club}`, timeoutMs: 1000 });
+  const loading = back.session.load();
+  await until(() => give);
+  answer(); await sending;
+  give(); await loading;
+  assert.equal(back.row('a').phase, 'unknown');
+  s.hooks.GET = undefined;
+  await back.session.check('a');
+  assert.deepEqual([back.state('a'), back.row('a').phase], ['shared', 'idle']);
+});
+
+live('an unanswered choice outlives a reload of the page, with no name in what is kept', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  const text = [...kept.values()].join();
+  assert.ok(text.includes('"share"') && !text.includes('Kid'));
+  const again = await import('../dist/profileSharingSession.js?reloaded');
+  let view;
+  const session = again.createProfileSharingSession({ apiUrl: 'https://api.test/', orgId: `club${club}`, uid: 'mum', getIdToken: async () => tokenFor('mum'), onView: (v) => { view = v; } });
+  await session.load();
+  assert.deepEqual([view.rows.a.phase, view.rows.a.pending], ['unknown', 'share']);
+});
+
+live('a first stop that arrives after a later share is refused', async () => {
+  const s = server({ a: 'shared' });
+  const o = open();
+  await o.session.load();
+  let first;
+  s.hooks.DELETE = (id, init) => { first = () => s.apply(id, 'DELETE', JSON.parse(init.body).revision); throw new Error('cut off'); };
+  await o.session.choose('a', 'stop', o.shown('a'));
+  s.hooks.DELETE = undefined;
+  await o.session.choose('a', 'stop', o.shown('a'));
+  o.session.reopen('a');
+  await o.session.choose('a', 'share', o.shown('a'));
+  assert.equal(first().status, 409);
+  assert.deepEqual([s.states.a, o.state('a')], ['shared', 'shared']);
+});
+
+live('a card the club has taken away is not brought back by an older read', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const old = s.read();
+  const gives = [];
+  s.hooks.GET = () => new Promise((r) => { gives.push(r); });
+  const first = o.session.decline('a');
+  await until(() => gives.length === 1);
+  const second = o.session.decline('b');
+  await until(() => gives.length === 2);
+  gives[1](json(404, {})); await second;
+  gives[0](old); await first;
+  assert.equal(o.view.status, null);
+});
+
+live('a refusal that cannot be looked into leaves the state unknown, and an overtaken answer is not reported', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  s.hooks.POST = () => json(429, { error: 'Too many.' });
+  s.hooks.GET = () => json(500, {});
+  await o.session.choose('a', 'share', o.shown('a'));
+  assert.deepEqual([o.row('a').phase, o.row('a').message], ['unknown', 'Too many.']);
+  s.hooks.GET = undefined;
+  await o.session.check('a');
+  let answer;
+  s.hooks.POST = () => { const res = s.apply('a', 'POST'); return new Promise((r) => { answer = () => r(res); }); };
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  s.set('a', 'withdrawn');
+  await o.session.decline('b');
+  answer(); await sending;
+  assert.deepEqual([o.state('a'), o.row('a').phase], ['withdrawn', 'idle']);
+  assert.deepEqual(o.changes, []);
+});
+
+live('stop pressed on a screen that is out of date still stops', async () => {
+  const s = server({ a: 'shared' });
+  const o = open();
+  await o.session.load();
+  s.set('a', 'withdrawn'); s.set('a', 'shared'); // the other parent
+  await o.session.choose('a', 'stop', o.shown('a'));
+  assert.deepEqual([s.sent('DELETE'), s.states.a, o.state('a'), o.row('a').phase], [2, 'withdrawn', 'withdrawn', 'idle']);
 });
