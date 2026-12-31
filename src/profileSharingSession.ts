@@ -177,9 +177,9 @@ const SIGNED_OUT = 'We could not confirm that you are signed in to this account.
  */
 interface Pending { id: string; choice: ProfileSharingChoice; revision: number; until: number }
 export const PROFILE_SHARING_STORE = 'proslot.profileSharing.v1:';
-/** Each request is an entry of its own, and so is each child's number: two tabs never write over one another's. */
+/** Each request is an entry of its own, and so is each number seen of a child: two tabs never write over one another's. */
 const sentAt = (key: string) => `${PROFILE_SHARING_STORE}sent:${key}:`;
-const numberAt = (key: string) => `${PROFILE_SHARING_STORE}number:${key}`;
+const numberAt = (key: string) => `${PROFILE_SHARING_STORE}number:${key}:`;
 /** What nobody came back to is thrown away after this long. Nothing is decided by it. */
 const LITTER_MS = 90 * 24 * 60 * 60_000;
 const inPage = new Map<string, string>(); // where the browser keeps nothing for us
@@ -230,6 +230,8 @@ const held = new Map<string, Held[]>();
 const onThisPage = new Map<(entry: string) => void, string>();
 /** How each card on this page tells its site, by account and club: the card that learns of a change may have nobody to tell. */
 const tellers = new Map<(id: string, state: ProfileSharingState) => boolean, string>();
+/** How each card on this page takes over what one before it had saved, by account and club. */
+const takers = new Map<(id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }) => Promise<void>, string>();
 /** What was last told of a child, so that a change is told once, however many requests asked for it. */
 const told = new Map<string, string>();
 
@@ -254,7 +256,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   let view = NOTHING;
   // Reads are numbered as they begin. What is known of a child is replaced by a later choice, or by a later look at the same one.
   let reads = 0;
-  let lastRead = 0;
+  let lastRead = 0; // 0: nothing could be read yet, not even that the club does not ask
   // The server's time, as near as can be told and never late: nobody can set the page's clock, which may stop while it sleeps. A
   // share given too little time for that is refused and can be made again.
   let seenAt = { server: Date.now(), page: performance.now() };
@@ -290,19 +292,21 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
   /** The server has shown this number for the child: a read with an older one is out of date, in every tab. */
   const noted = (id: string, revision: number) => {
+    const at = numberAt(keyOf(id));
     if (revision <= numberOf(keyOf(id))) return;
-    put(numberAt(keyOf(id)), { revision, until: serverNow() + lateMs });
-    heardHere(numberAt(keyOf(id)));
+    put(at + revision, { revision, until: serverNow() + lateMs });
+    for (const [name, k] of entriesOf(at)) if (k.revision < revision) drop(name);
+    heardHere(at + revision);
   };
 
   const teller = (id: string, state: ProfileSharingState) => (options.onChange ? options.onChange(id, state) !== false : false);
   /** Tell the site of a change, once, and only of the last one known of. */
   const tell = (id: string, state: ProfileSharingState, revision: number) => {
     const what = `${revision}|${state}`;
-    if (revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
+    if (over || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
     told.set(keyOf(id), what);
     const beside = [...tellers].filter(([t, of]) => t !== teller && of === cardKey).map(([t]) => t);
-    if (![...(over ? [] : [teller]), ...beside].some((t) => t(id, state))) told.delete(keyOf(id)); // a card drawn later may have someone to tell
+    if (![teller, ...beside].some((t) => t(id, state))) told.delete(keyOf(id)); // a card drawn later may have someone to tell
   };
 
   /**
@@ -370,10 +374,13 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       return false;
     }
     if (!newest && !view.status) return false; // the card went away since
+    // The club may take a child off without a new number: two answers under one number that crossed are asked about again.
+    const disputed: string[] = [];
     const merged = read.status.children.map((c) => {
       const old = childOf(c.athleteId);
       const later = !old || c.revision > old.revision || (c.revision === old.revision && mine > (knownAt.get(c.athleteId) ?? 0));
       if (later) knownAt.set(c.athleteId, mine);
+      else if (c.revision === old.revision && c.state !== old.state) disputed.push(c.athleteId);
       return later ? c : old;
     });
     // A read that a later one has overtaken still counts for what it says of each child, not for the list or the wording.
@@ -382,6 +389,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       : { ...view.status!, children: view.status!.children.map((c) => byId.get(c.athleteId) || c) };
     if (newest) lastRead = mine;
     // Only of the children there now: one who is gone and comes back starts again, whatever was being saved for them.
+    for (const id of disputed) unsureSince.set(id, reads);
     const rows: Record<string, ProfileSharingRow> = {};
     for (const c of status.children) {
       const row = rowOf(c.athleteId);
@@ -397,6 +405,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     // Seen to change without a press of theirs: what the buttons say may have moved under the pointer.
     if (view.status && status.children.some((c) => childOf(c.athleteId)?.state !== c.state)) cool();
     show({ status, rows, cooling: isCooling() });
+    if (disputed.length) void catchUp();
     return Boolean(view.status);
   };
 
@@ -477,7 +486,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (answer.kind !== 'unknown') heardHere(sentAt(key) + mine.id);
       cool();
       if (over) {
-        if (answer.kind === 'saved') tell(id, answer.state, answer.revision); // by the card drawn in its place, if there is one
+        // For the card drawn in its place, if there is one: it may know better by now.
+        const next = [...takers].find(([, of]) => of === cardKey);
+        if (answer.kind === 'saved' && next) void next[0](id, choice, answer);
         return;
       }
       const old = childOf(id);
@@ -534,6 +545,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
     /** The page is looked at again, after any time asleep or behind another: read it again. */
     async resumed() {
+      if (!over && !view.status && lastRead === 0) { await catchUp(); return; } // the first read failed
       if (over || !view.status) return;
       if (await catchUp() || over || !view.status) return;
       // It could not be read, and much may have changed: nothing is said of any child until it can.
@@ -574,10 +586,17 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     },
 
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */
-    end() { over = true; onThisPage.delete(hear); tellers.delete(teller); },
+    end() { over = true; onThisPage.delete(hear); tellers.delete(teller); takers.delete(taker); },
+  };
+  const taker = async (id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }) => {
+    const read = await catchUp();
+    const now = childOf(id);
+    if (!read || !now) tell(id, answer.state, answer.revision);
+    else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
   };
   const hear = (entry: string) => { void session.heard(entry); };
   onThisPage.set(hear, cardKey);
   tellers.set(teller, cardKey);
+  takers.set(taker, cardKey);
   return session;
 }

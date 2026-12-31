@@ -1101,6 +1101,7 @@ live('a card drawn in place of one that was saving tells the site when it is sav
   await next.session.load();
   assert.equal(next.row('a').phase, 'unknown');
   answer(); await saving;
+  await until(() => next.changes.length > 0);
   assert.deepEqual([o.changes, next.changes], [[], [['a', 'shared']]]);
   next.session.end();
 });
@@ -1127,4 +1128,77 @@ live('a device clock put back does not hold the buttons', async () => {
   await o.session.check('a');
   Date.now = () => now() - 60 * 60_000;
   try { await until(() => o.view.cooling === false); } finally { Date.now = now; }
+});
+
+live('a late answer to a card that is gone does not have the next one say "shared" over its own newer look', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  o.session.end();
+  s.states.a = 'not_shared';
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  const reads = s.sent('GET');
+  answer(); await saving;
+  await until(() => s.sent('GET') > reads);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([next.changes, next.state('a')], [[], 'not_shared']);
+  next.session.end();
+});
+
+live('a read that crossed the answer and says otherwise under the same number is asked about again', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  let give;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  s.states.a = 'not_shared';
+  s.hooks.GET = () => new Promise((r) => { const now = s.read(); give = () => r(now); });
+  const looking = o.session.check('b');
+  await until(() => give);
+  delete s.hooks.GET;
+  answer(); await saving;
+  give(); await looking;
+  await until(() => o.state('a') === 'not_shared' && o.row('a').phase === 'idle');
+});
+
+live('two tabs that learn of a choice at once keep the later number', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.set('a', 'shared'); s.set('a', 'withdrawn');
+  const older = s.read();
+  s.set('a', 'shared');
+  const tab = await anotherTab();
+  await tab.session.load();
+  // The other tab's write lands after ours, though it is the older one.
+  const name = [...kept.keys()].find((k) => k.includes(':number:') && k.includes(`club${club}`));
+  kept.set(name.replace(/3$/, '2'), JSON.stringify({ revision: 2, until: realNow() + 1000 }));
+  s.hooks.GET = () => older;
+  await o.session.check('a');
+  assert.equal(o.row('a').phase, 'unknown'); // out of date, and said so
+});
+
+live('a card whose first read failed reads again when the page is looked at', async () => {
+  const s = server({ a: 'not_shared' });
+  s.hooks.GET = () => { throw new Error('offline'); };
+  const o = open();
+  await o.session.load();
+  assert.equal(o.view.status, null);
+  delete s.hooks.GET;
+  await o.session.resumed();
+  assert.equal(o.state('a'), 'not_shared');
+  s.enabled = false;
+  const off = open();
+  await off.session.load();
+  const reads = s.sent('GET');
+  await off.session.resumed();
+  assert.equal(s.sent('GET'), reads); // a club that does not ask is not asked again
 });
