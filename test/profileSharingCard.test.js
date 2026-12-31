@@ -1979,3 +1979,57 @@ live('a share that waited too long and was made from another tab meanwhile is no
   give(); await sharing;
   assert.deepEqual([s.sent('POST'), o.state('a'), o.row('a').message], [0, 'shared', null]);
 });
+
+live('with a card there that cannot read, the later of two late answers is still the one told', async () => {
+  const s = server({ a: 'not_shared' });
+  const hold = (method) => { const kept = {}; s.hooks[method] = (id) => new Promise((r) => { const done = s.apply(id, method); kept.answer = () => r(done); }); return kept; };
+  const share = hold('POST');
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  const sharing = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => share.answer);
+  await first.session.resumed(); // sees the share before its answer
+  first.session.end();
+  const second = open({ orgId: `club${club}`, timeoutMs: 1000 });
+  await second.session.load();
+  const stop = hold('DELETE');
+  const stopping = second.session.choose('a', 'stop', second.shown('a'));
+  await until(() => stop.answer);
+  await second.session.resumed();
+  second.session.end();
+  const third = open({ orgId: `club${club}`, timeoutMs: 1000 });
+  await third.session.load();
+  s.hooks.GET = () => json(500, {});
+  stop.answer(); await stopping;
+  share.answer(); await sharing;
+  await new Promise((r) => setTimeout(r, 20));
+  s.hooks.GET = null;
+  await third.session.resumed();
+  assert.equal(third.state('a'), 'withdrawn');
+  assert.deepEqual([...second.changes, ...third.changes].at(-1), ['a', 'withdrawn']);
+});
+
+live('a read from before a saved choice does not use up the news of it', async () => {
+  const s = server({ a: 'not_shared' });
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  let old;
+  s.hooks.GET = () => new Promise((r) => { const was = s.read(); old = () => r(was); });
+  const second = open({ orgId: `club${club}`, timeoutMs: 1000 });
+  const loading = second.session.load();
+  await until(() => old);
+  s.hooks.GET = null;
+  const sharing = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  await first.session.resumed(); // the new number is seen
+  first.session.end();
+  s.hooks.GET = () => json(500, {});
+  answer(); await sharing;
+  await new Promise((r) => setTimeout(r, 20));
+  old(); await loading;
+  s.hooks.GET = null;
+  await second.session.resumed();
+  assert.deepEqual([second.state('a'), [...first.changes, ...second.changes]], ['shared', [['a', 'shared']]]);
+});

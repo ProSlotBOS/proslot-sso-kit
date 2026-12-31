@@ -290,6 +290,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
   /** What the site is to be told of a child once a read has settled what stands. */
   const owed = new Map<string, Owed>();
+  const owe = (id: string, owing: Owed) => { if (owing.revision >= (owed.get(id)?.revision ?? 0)) owed.set(id, owing); };
   /** Up by one whenever the site turns out to have signed in someone else: no read begun before that is shown. */
   let family = 0;
   let cleared = false; // nothing is shown because it could not be told who is signed in
@@ -387,7 +388,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   };
   /** Tell the site of a change, once, and only of the last one known of. */
   const tell = (id: string, state: ProfileSharingState, revision: number) => {
-    if (!over && unsureSince.has(id)) { owed.set(id, { state, revision }); return; } // two answers disagree: said when one has settled it
+    if (!over && unsureSince.has(id)) { owe(id, { state, revision }); return; } // two answers disagree: said when one has settled it
     owed.delete(id);
     const what = `${revision}|${state}`;
     if (over || atScreen.uid !== uid || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
@@ -497,7 +498,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const left = leftOwed.get(keyOf(c.athleteId));
       if (left && left.revision > (owed.get(c.athleteId)?.revision ?? -1)) owed.set(c.athleteId, left);
       leftOwed.delete(keyOf(c.athleteId));
-      const due = unsureSince.has(c.athleteId) ? undefined : owed.get(c.athleteId);
+      const waiting = owed.get(c.athleteId);
+      // A read from before the answer does not settle it.
+      const due = unsureSince.has(c.athleteId) || !waiting || waiting.revision > c.revision ? undefined : waiting;
       owed.delete(due ? c.athleteId : '');
       if (due && Object.values(DONE).some((states) => states.includes(due.state) && states.includes(c.state))) tell(c.athleteId, c.state, c.revision);
       if (row.phase === 'saving') { rows[c.athleteId] = row; continue; } // its own request settles it
@@ -630,7 +633,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
           if (over) { handOn(); return; }
           const now = childOf(id);
           if (seen && now && DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
-          if (!seen) owed.set(id, answer); // said once a read has settled it
+          if (!seen) owe(id, answer); // said once a read has settled it
           settle(id, seen ? seenAt.server : null, { declined: false, reopened: false, message: null, ...(seen ? {} : { phase: 'unknown' as const }) });
         }
         return;
@@ -733,7 +736,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const now = childOf(id);
     const look = now ?? lastLook.get(keyOf(id));
     const disputed = elsewhere || !!look && look.revision === answer.revision && look.state !== answer.state;
-    if (!read || !now) { if (disputed) owed.set(id, answer); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
+    if (!read || !now) { if (disputed) owe(id, answer); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
   };
   const hear = (entry: string) => { void session.heard(entry); };
   onThisPage.set(hear, cardKey);
