@@ -279,6 +279,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   let view = NOTHING;
   // Reads are numbered as they begin. What is known of a child is replaced by a later choice, or by a later look at the same one.
   let reads = 0;
+  let missed = 0; // how many looks at coming back to the page have failed
+  let missedAt = 0; // the last read begun before the latest of them
   let lastRead = 0; // 0: nothing could be read yet, not even that the club does not ask
   // The server's time, as near as can be told and never late: nobody can set the page's clock, which may stop while it sleeps. A
   // share given too little time for that is refused and can be made again.
@@ -468,7 +470,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const begun = read.kind === 'ok' ? read.status.now ?? Date.now() : 0;
     if (read.kind === 'ok') seenAt = { server: begun, page: performance.now() };
     if (read.kind === 'ok' && read.status.now) tidy(begun);
-    const newest = mine > lastRead;
+    const newest = mine > lastRead && (view.status !== null || mine > missedAt);
     if (read.kind === 'off') {
       if (newest) {
         lastRead = mine;
@@ -478,7 +480,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       } else if (view.status) void catchUp(); // which of the two is the later, only one more read says
       return false;
     }
-    if (!newest && !view.status) return false; // the card went away since
+    if (!newest && !view.status) { if (mine <= missedAt) void catchUp(); return false; } // the card went away since, or the page did
     // The club may take a child off without a new number: two answers under one number that crossed are asked about again.
     const disputed: string[] = [];
     const moved: { id: string; state: string; revision: number }[] = []; // seen otherwise than any card here or in another tab last did
@@ -592,6 +594,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const { phase, pending } = rowOf(id);
       if ((phase === 'unknown' && pending !== choice) || !begin(id)) return;
       const key = keyOf(id);
+      const missedBefore = missed;
       const mine: Pending = { id: `${Date.now()}-${Math.random()}`, choice, revision: shown.revision, until: serverNow() + lateMs };
       // Kept before anything is waited for, so that no other tab confirms "Do not share" meanwhile. A share nobody else would know
       // of is not sent; a stop always is.
@@ -663,7 +666,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (answer.kind === 'saved' && old) {
         // The club may have taken the child off since, which makes no new number: a read that says otherwise is asked again.
         const look = lastLook.get(key);
-        const disputed = listOf(cardKey)?.includes(id) === false || readElsewhere || (old.revision === answer.revision && (old.state !== answer.state || split.has(id))) || (look?.revision === answer.revision && look.state !== answer.state);
+        const disputed = missed !== missedBefore || listOf(cardKey)?.includes(id) === false || readElsewhere || (old.revision === answer.revision && (old.state !== answer.state || split.has(id))) || (look?.revision === answer.revision && look.state !== answer.state);
         if (answer.revision >= Math.max(old.revision, numberOf(key)) && !disputed) {
           unsureSince.delete(id);
           split.delete(id);
@@ -724,10 +727,14 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
     /** The page is looked at again, after any time asleep or behind another: read it again. */
     async resumed() {
-      if (!over && !view.status && lastRead === 0) { await catchUp(); return; } // the first read failed
+      if (!over && !view.status && lastRead === 0) { // the first read failed, or is still on its way
+        if (!(await catchUp()) && lastRead === 0) { missed += 1; missedAt = reads; }
+        return;
+      }
       if (over || !view.status) return;
       if (await catchUp() || over || !view.status) return;
       // It could not be read, and much may have changed: nothing is said of any child until it can.
+      missed += 1;
       const rows = { ...view.rows };
       for (const c of view.status.children) {
         unsureSince.set(c.athleteId, reads); // nor by a read from before this, which one being saved may be waiting for

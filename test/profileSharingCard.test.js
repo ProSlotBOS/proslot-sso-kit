@@ -2474,3 +2474,36 @@ live('a read begun before the page was left does not settle a stop once a look a
   old(before); await stopping; await back;
   assert.equal(o.view.rows.a.phase, 'unknown');
 });
+
+live('a first read from before the page was left shows nothing once a look at coming back has failed', async () => {
+  const s = server({ a: 'shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  let give;
+  s.hooks.GET = () => new Promise((r) => { give = r; });
+  const first = o.session.load();
+  await until(() => give);
+  const before = s.read();
+  s.hooks.GET = () => json(500, {});
+  await o.session.resumed();
+  delete s.states.a;
+  s.hooks.GET = null;
+  give(before); await first;
+  await until(() => o.view.status);
+  assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('a save answered after a look at coming back has failed is not said before a new read', async () => {
+  const s = server({ a: 'shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let give;
+  s.hooks.DELETE = (id) => { const answer = s.apply(id, 'DELETE'); return new Promise((r) => { give = () => r(answer); }); };
+  const stopping = o.session.choose('a', 'stop', o.shown('a'));
+  await until(() => give);
+  s.set('a', 'shared');
+  s.hooks.GET = () => json(500, {});
+  await o.session.resumed();
+  give(); await stopping;
+  assert.equal(o.view.rows.a.phase, 'unknown');
+  assert.deepEqual(o.changes, []);
+});
