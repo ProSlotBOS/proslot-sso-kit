@@ -43,7 +43,7 @@ const button: React.CSSProperties = {
   minHeight: 44, padding: '10px 16px', borderRadius: 8, border: `1px solid ${C.ink}`, background: '#fff', color: C.ink,
   font: 'inherit', fontSize: 14, fontWeight: 600, cursor: 'pointer',
 };
-const IDLE: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null, cooling: false };
+const IDLE: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
 
 /** What a row says of where things stand. Only what the server confirmed, and nothing about what a club keeps of its own. */
 export function profileSharingText(child: Pick<ProfileSharingChild, 'state'>, row: ProfileSharingRow, club: string): string {
@@ -66,7 +66,7 @@ export function ProfileSharingCard(props: ProfileSharingCardProps) {
 }
 
 function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: ProfileSharingCardProps & { userKey: string }) {
-  const [view, setView] = useState<ProfileSharingView>({ status: null, rows: {} });
+  const [view, setView] = useState<ProfileSharingView>({ status: null, rows: {}, cooling: false });
   const session = useRef<ReturnType<typeof createProfileSharingSession> | null>(null);
   const latest = useRef({ getIdToken, onChange }); // usually inline arrows
   latest.current = { getIdToken, onChange };
@@ -101,7 +101,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           const row = rows[c.athleteId] || IDLE;
           const id = c.athleteId;
           const name = [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Your child';
-          const off = row.phase === 'saving' || row.cooling;
+          const off = row.phase === 'saving' || view.cooling;
           const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.
           const press = (label: string, act: () => void) => (

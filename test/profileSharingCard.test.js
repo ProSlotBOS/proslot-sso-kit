@@ -176,13 +176,13 @@ live('after stopping, the next click never shares: that takes a step of its own,
   const o = open({ settleMs: 30 });
   await o.session.load();
   await o.session.choose('a', 'stop', o.shown('a'));
-  assert.deepEqual([o.state('a'), o.row('a').cooling], ['withdrawn', true]);
+  assert.deepEqual([o.state('a'), o.view.cooling], ['withdrawn', true]);
   o.session.reopen('a');
   await o.session.choose('a', 'share', o.shown('a'));
   assert.deepEqual([s.sent('POST'), o.row('a').reopened], [0, false]);
-  await until(() => !o.row('a').cooling);
+  await until(() => !o.view.cooling);
   o.session.reopen('a');
-  assert.deepEqual([o.row('a').reopened, o.row('a').cooling], [true, true]);
+  assert.deepEqual([o.row('a').reopened, o.view.cooling], [true, true]);
   assert.equal(profileSharingText({ state: 'withdrawn' }, o.row('a'), 'Club A'), 'Sharing with Club A was stopped.');
 });
 
@@ -532,8 +532,102 @@ live('a card drawn anew straight after a change keeps its buttons off as long', 
   const back = open({ orgId: `club${club}`, settleMs: 60 });
   await back.session.load();
   await back.session.choose('a', 'stop', back.shown('a'));
-  assert.deepEqual([back.state('a'), back.row('a').cooling], ['shared', true]);
-  await until(() => !back.row('a').cooling);
+  assert.deepEqual([back.state('a'), back.view.cooling], ['shared', true]);
+  await until(() => !back.view.cooling);
   await back.session.choose('a', 'stop', back.shown('a'));
   assert.equal(back.state('a'), 'withdrawn');
+});
+
+live('one pause for the whole card: a second click presses nothing for the next child either', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ settleMs: 40 });
+  await o.session.load();
+  await o.session.choose('a', 'share', o.shown('a'));
+  await o.session.choose('b', 'share', o.shown('b'));
+  assert.deepEqual([s.sent('POST'), o.state('b'), o.view.cooling], [1, 'not_shared', true]);
+  await until(() => !o.view.cooling);
+  await o.session.choose('b', 'share', o.shown('b'));
+  assert.equal(o.state('b'), 'shared');
+});
+
+live('a save that outlives its card still holds the buttons of the one drawn in its place', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ settleMs: 40, timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = () => new Promise((r) => { const res = s.apply('a', 'POST'); answer = () => r(res); });
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  o.session.end();
+  await new Promise((r) => setTimeout(r, 60));
+  const back = open({ orgId: `club${club}`, settleMs: 40 });
+  await back.session.load();
+  answer(); await sending;
+  await back.session.choose('a', 'stop', back.shown('a'));
+  assert.deepEqual([s.sent('DELETE'), s.states.a], [0, 'shared']);
+});
+
+live('tabs: a read made before another tab saved a choice is not believed, and one tab\'s refusal leaves the other\'s request open', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const other = await import('../dist/profileSharingSession.js?tab3');
+  let view;
+  const tab = other.createProfileSharingSession({ apiUrl: 'https://api.test/', orgId: `club${club}`, uid: 'mum', settleMs: 0, timeoutMs: 1000, getIdToken: async () => tokenFor('mum'), onView: (v) => { view = v; } });
+  await tab.load();
+  let give;
+  const old = s.read();
+  s.hooks.GET = () => new Promise((r) => { give = () => r(old); });
+  const declining = tab.decline('a');
+  await until(() => give);
+  await o.session.choose('a', 'share', o.shown('a'));
+  give(); await declining;
+  assert.equal(view.rows.a.phase, 'unknown');
+  s.hooks.GET = undefined;
+  await tab.check('a');
+  assert.deepEqual([view.status.children[0].state, view.rows.a.phase], ['shared', 'idle']);
+
+  // Both tabs send the same choice; the first is refused while the second is on its way.
+  s.set('a', 'withdrawn');
+  await o.session.check('a'); await tab.check('a');
+  const answers = [];
+  s.hooks.POST = () => new Promise((r) => { answers.push(r); });
+  const first = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answers.length === 1);
+  await tab.check('a');
+  const second = tab.choose('a', 'share', { ...view.status.wording, revision: view.status.children[0].revision });
+  await until(() => answers.length === 2);
+  answers[0](json(403, { error: 'No' })); await first;
+  assert.deepEqual([o.row('a').phase, o.row('a').pending], ['unknown', 'share']);
+  answers[1](s.apply('a', 'POST')); await second;
+  assert.equal(view.status.children[0].state, 'shared');
+});
+
+live('an old read that shows the state asked for does not settle a later request for it', async () => {
+  const s = server({ a: 'not_shared' });
+  s.set('a', 'shared');
+  const old = s.read();
+  s.set('a', 'withdrawn');
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.hooks.GET = () => old;
+  const back = open({ orgId: `club${club}` });
+  await back.session.load();
+  assert.deepEqual([back.row('a').phase, back.row('a').pending, back.changes], ['unknown', 'share', []]);
+});
+
+live('a child gone from the list while a look was on its way comes back with buttons that work', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const all = { ...s.states };
+  delete s.states.a;
+  await o.session.decline('a');
+  s.states = all;
+  await o.session.decline('b');
+  assert.equal(o.row('a').phase, 'idle');
+  await o.session.decline('a');
+  assert.equal(o.row('a').declined, true);
 });
