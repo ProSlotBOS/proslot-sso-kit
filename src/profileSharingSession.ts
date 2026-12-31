@@ -219,7 +219,7 @@ const sentFor = (key: string): Pending[] => entries(sentAt(key))
 const numberOf = (key: string): number => entries(numberAt(key)).reduce((n, k) => Math.max(n, k.revision), 0);
 /** A choice sent: by this card (`own`) or another. */
 type Held = { p: Pending; own: boolean };
-/** When a card's buttons work again after one was pressed or settled, kept for the page so that a card drawn anew keeps to it. */
+/** When, by the page's own clock, a card's buttons work again after one was pressed or settled, kept for the page so that a card drawn anew keeps to it. */
 const coolUntil = new Map<string, number>();
 /**
  * Every choice a card on this page has sent, or seen another tab send, and none has seen the end of, by child: they count
@@ -291,7 +291,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   /** The server has shown this number for the child: a read with an older one is out of date, in every tab. */
   const noted = (id: string, revision: number) => {
     if (revision <= numberOf(keyOf(id))) return;
-    put(numberAt(keyOf(id)), { revision, until: Date.now() + lateMs });
+    put(numberAt(keyOf(id)), { revision, until: serverNow() + lateMs });
     heardHere(numberAt(keyOf(id)));
   };
 
@@ -299,10 +299,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   /** Tell the site of a change, once, and only of the last one known of. */
   const tell = (id: string, state: ProfileSharingState, revision: number) => {
     const what = `${revision}|${state}`;
-    if (over || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
+    if (revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
     told.set(keyOf(id), what);
     const beside = [...tellers].filter(([t, of]) => t !== teller && of === cardKey).map(([t]) => t);
-    if (![teller, ...beside].some((t) => t(id, state))) told.delete(keyOf(id)); // a card drawn later may have someone to tell
+    if (![...(over ? [] : [teller]), ...beside].some((t) => t(id, state))) told.delete(keyOf(id)); // a card drawn later may have someone to tell
   };
 
   /**
@@ -340,17 +340,17 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     return unsureSince.has(child.athleteId);
   };
 
-  const isCooling = () => (coolUntil.get(cardKey) ?? 0) > Date.now();
+  const isCooling = () => (coolUntil.get(cardKey) ?? 0) > performance.now();
   const warm = () => {
     setTimeout(() => {
       if (over) return;
       if (isCooling()) warm(); else if (view.cooling) show({ ...view, cooling: false });
-    }, Math.max(1, (coolUntil.get(cardKey) ?? 0) - Date.now()));
+    }, Math.max(1, (coolUntil.get(cardKey) ?? 0) - performance.now()));
   };
   /** From now, for this card and any drawn in its place. */
   const cool = () => {
     if (settleMs <= 0) return;
-    coolUntil.set(cardKey, Date.now() + settleMs);
+    coolUntil.set(cardKey, performance.now() + settleMs);
     if (!over) { view = { ...view, cooling: true }; warm(); }
   };
 
@@ -476,10 +476,15 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (answer.kind === 'saved') noted(id, answer.revision);
       if (answer.kind !== 'unknown') heardHere(sentAt(key) + mine.id);
       cool();
-      if (over) return;
+      if (over) {
+        if (answer.kind === 'saved') tell(id, answer.state, answer.revision); // by the card drawn in its place, if there is one
+        return;
+      }
       const old = childOf(id);
       if (answer.kind === 'saved' && old) {
-        if (answer.revision >= Math.max(old.revision, numberOf(key))) {
+        // The club may have taken the child off since, which makes no new number: a read that says otherwise is asked again.
+        const disputed = old.revision === answer.revision && old.state !== answer.state;
+        if (answer.revision >= Math.max(old.revision, numberOf(key)) && !disputed) {
           unsureSince.delete(id);
           knownAt.set(id, ++reads); // over any read that began before this
           show({ ...view, status: { ...view.status!, children: view.status!.children.map((c) => (c.athleteId === id ? { ...c, state: answer.state, revision: answer.revision } : c)) } });
@@ -488,6 +493,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         } else {
           // Somebody has chosen again since, here or in another tab: what stands now is the server's to say.
           const seen = await refresh();
+          const now = childOf(id);
+          if (seen && now && DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
           settle(id, seen ? seenAt.server : null, { declined: false, reopened: false, message: null, ...(seen ? {} : { phase: 'unknown' as const }) });
         }
         return;

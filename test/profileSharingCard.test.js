@@ -1087,3 +1087,44 @@ live('a change learned of by a card with nobody to tell is told by the one besid
   await mute.session.check('a');
   assert.deepEqual(o.changes, [['a', 'shared']]);
 });
+
+live('a card drawn in place of one that was saving tells the site when it is saved', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { answer = () => r(s.apply(id, 'POST')); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  o.session.end();
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  assert.equal(next.row('a').phase, 'unknown');
+  answer(); await saving;
+  assert.deepEqual([o.changes, next.changes], [[], [['a', 'shared']]]);
+  next.session.end();
+});
+
+live('a late answer does not say "shared" over a newer look that the club has taken the child off', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  s.states.a = 'not_shared'; // no new number
+  await o.session.check('b');
+  answer(); await saving;
+  assert.deepEqual([o.state('a'), o.changes], ['not_shared', []]);
+});
+
+live('a device clock put back does not hold the buttons', async () => {
+  server({ a: 'not_shared' });
+  const o = open({ settleMs: 30 });
+  await o.session.load();
+  const now = Date.now;
+  await o.session.check('a');
+  Date.now = () => now() - 60 * 60_000;
+  try { await until(() => o.view.cooling === false); } finally { Date.now = now; }
+});
