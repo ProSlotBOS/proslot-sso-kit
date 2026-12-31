@@ -83,7 +83,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
     session.current = s;
     void s.load();
     // Told only of what other tabs keep, never of this one's own.
-    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(); };
+    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(e.key); };
     const onLook = () => { if (document.visibilityState === 'visible') void s.resumed(); };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onLook);
@@ -114,7 +114,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
         {status.children.map((c) => {
           const row = rows[c.athleteId] || IDLE;
           const id = c.athleteId;
-          const name = [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Your child';
+          const name = ([c.firstName, c.lastName].filter(Boolean).join(' ') || 'Your child') + (c.born ? `, born ${c.born}` : '');
           const off = row.phase === 'saving' || view.cooling;
           const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.

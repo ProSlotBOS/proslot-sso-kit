@@ -683,6 +683,7 @@ live('tabs: a refused request stays answered, and neither tab\'s entry is lost t
   await late.session.load();
   assert.deepEqual([late.row('a').pending, late.row('b').pending], ['share', 'share']);
   answers[0][1](json(403, { error: 'No' })); await first;
+  await tab.session.heard(); // as the browser tells it
   answers[1][1](json(403, { error: 'No' })); await second;
   assert.deepEqual([tab.row('a').phase, tab.state('a')], ['idle', 'not_shared']);
   answers[2][1](s.apply('b', 'POST')); await third;
@@ -744,7 +745,7 @@ live('a share waiting for the sign-in is known to other tabs, and forgotten when
   assert.deepEqual([tab.row('a').phase, tab.row('a').pending], ['unknown', 'share']);
   give(null); await sending;
   assert.deepEqual([s.sent('POST'), slow.row('a').phase], [0, 'idle']);
-  await tab.session.check('a');
+  await tab.session.heard();
   assert.equal(tab.row('a').phase, 'idle');
 });
 
@@ -884,4 +885,46 @@ live('a refused repeat leaves the first request the card\'s to tell of', async (
   await tab.session.load();
   await o.session.heard();
   assert.deepEqual(o.changes, [['a', 'shared']]);
+});
+
+live('a share another tab was seen to send counts though the browser no longer keeps it, and is over when that tab says so', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const tab = await anotherTab();
+  await tab.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  await tab.session.heard([...kept.keys()].find((k) => k.includes(':sent:')));
+  assert.equal(tab.row('a').phase, 'unknown');
+  const was = new Map(kept);
+  kept.clear();
+  await tab.session.heard(null);
+  await tab.session.check('a');
+  assert.deepEqual([tab.row('a').phase, tab.row('a').pending], ['unknown', 'share']);
+  for (const k of was.keys()) await tab.session.heard(k);
+  assert.equal(tab.row('a').phase, 'idle');
+});
+
+live('setting the device clock forward does not settle a share', async () => {
+  server({ a: 'not_shared' }).hooks.POST = () => { throw new Error('cut off'); };
+  const o = open();
+  await o.session.load();
+  await o.session.choose('a', 'share', o.shown('a'));
+  const now = Date.now;
+  Date.now = () => now() + 60 * 60_000;
+  try { await o.session.check('a'); } finally { Date.now = now; }
+  assert.deepEqual([o.row('a').phase, o.row('a').pending], ['unknown', 'share']);
+});
+
+live('a page looked at again that cannot be read says nothing of any child until it can', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.GET = () => json(500, {});
+  await o.session.resumed();
+  assert.equal(o.row('a').phase, 'unknown');
+  s.hooks.GET = undefined;
+  await o.session.check('a');
+  assert.equal(o.row('a').phase, 'idle');
 });
