@@ -43,12 +43,15 @@ const button: React.CSSProperties = {
   minHeight: 44, padding: '10px 16px', borderRadius: 8, border: `1px solid ${C.ink}`, background: '#fff', color: C.ink,
   font: 'inherit', fontSize: 14, fontWeight: 600, cursor: 'pointer',
 };
-const IDLE: ProfileSharingRow = { phase: 'idle', declined: false, reopened: false, message: null };
+const IDLE: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
 
 /** What a row says of where things stand. Only what the server confirmed, and nothing about what a club keeps of its own. */
 export function profileSharingText(child: Pick<ProfileSharingChild, 'state'>, row: ProfileSharingRow, club: string): string {
   if (row.phase === 'saving') return 'Saving…';
-  if (row.phase === 'unknown') return 'We could not confirm whether that was saved. Check again before choosing.';
+  if (row.phase === 'unknown') {
+    return row.pending ? 'We could not confirm whether that was saved. It may still go through in the next ten minutes. Check again, or repeat your choice.'
+      : 'We could not read where this stands. Check again.';
+  }
   if (child.state === 'shared') return `Shared with ${club}.`;
   if (child.state === 'already_at_club') return `${club} already has this profile. Contact the club to change that.`;
   if (child.state === 'withdrawn') return `Sharing with ${club} was stopped.`;
@@ -103,12 +106,16 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
             <button key={label} type="button" disabled={off} aria-label={`${label}: ${name}`} onClick={act}
               style={{ ...button, opacity: off ? 0.6 : 1, cursor: off ? 'default' : 'pointer' }}>{label}</button>
           );
-          const share = () => press(wording.agree, () => { void session.current?.choose(id, 'share'); });
+          const share = () => press(wording.agree, () => { void session.current?.choose(id, 'share', wording); });
+          const stop = () => press(wording.withdraw, () => { void session.current?.choose(id, 'stop', wording); });
           const decline = () => press(wording.decline, () => { void session.current?.decline(id); });
           const buttons = () => {
-            if (row.phase === 'unknown') return [press('Check again', () => { void session.current?.check(id); })];
+            if (row.phase === 'unknown') return [
+              press('Check again', () => { void session.current?.check(id); }),
+              ...(row.pending === 'share' ? [share()] : []), ...(row.pending === 'stop' ? [stop()] : []),
+            ];
             if (c.state === 'already_at_club') return [];
-            if (c.state === 'shared') return [press(wording.withdraw, () => { void session.current?.choose(id, 'stop'); })];
+            if (c.state === 'shared') return [stop()];
             if ((c.state === 'withdrawn' || row.declined) && !row.reopened) return [press('Change your choice', () => session.current?.reopen(id))];
             // Asked again, "Do not share" comes first: it takes the place of the button just pressed.
             return row.reopened ? [decline(), share()] : [share(), decline()];

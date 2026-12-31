@@ -43,6 +43,8 @@ const TEXTS = ['version', 'textHash', 'club', 'title', 'body', 'agree', 'decline
 const TIMEOUT_MS = 20_000;
 /** A second click of a double click lands on whatever button took the first one's place: it does nothing. */
 const SETTLE_MS = 700;
+/** How long a request that was cut off may still be carried out: the longest the API works on one. */
+const LATE_MS = 10 * 60_000;
 
 const urlOf = (apiUrl: string, athleteId?: string) =>
   `${apiUrl.replace(/\/$/, '')}/api/profile-sharing${athleteId ? `/${encodeURIComponent(athleteId)}` : ''}`;
@@ -134,6 +136,8 @@ export function uidOfToken(idToken: string): string | null {
 export interface ProfileSharingRow {
   /** `unknown`: the last choice may or may not have been saved. */
   phase: 'idle' | 'saving' | 'unknown';
+  /** With `unknown`: what was asked for. Asking for the same again is safe, and settles it. */
+  pending: ProfileSharingChoice | null;
   /** They pressed "Do not share", and the server confirmed it is not shared. */
   declined: boolean;
   /** After stopping, sharing again is a separate step: they asked to change their choice. */
@@ -147,9 +151,9 @@ export interface ProfileSharingView {
   rows: Record<string, ProfileSharingRow>;
 }
 
-const ROW: ProfileSharingRow = { phase: 'idle', declined: false, reopened: false, message: null };
+const ROW: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
 const NOTHING: ProfileSharingView = { status: null, rows: {} };
-const SIGNED_OUT = 'You are signed out, or signed in as someone else. Sign in again to continue.';
+const SIGNED_OUT = 'We could not confirm that you are signed in to this account. Sign in again to continue.';
 
 export interface ProfileSharingSessionOptions {
   apiUrl: string;
@@ -161,15 +165,20 @@ export interface ProfileSharingSessionOptions {
   onChange?: (athleteId: string, state: ProfileSharingState) => void;
   timeoutMs?: number;
   settleMs?: number;
+  lateMs?: number;
 }
 
 export function createProfileSharingSession(options: ProfileSharingSessionOptions) {
-  const { apiUrl, orgId, uid, timeoutMs = TIMEOUT_MS, settleMs = SETTLE_MS } = options;
+  const { apiUrl, orgId, uid, timeoutMs = TIMEOUT_MS, settleMs = SETTLE_MS, lateMs = LATE_MS } = options;
   let over = false;
   let view = NOTHING;
-  // Counts what happened to each row, so that a read begun before a choice never overwrites what the choice brought.
+  // Counts what began and ended on each row, so that a read begun before either never overwrites what a choice brought.
   const turns = new Map<string, number>();
   const settledAt = new Map<string, number>();
+  const turn = (id: string) => { turns.set(id, (turns.get(id) || 0) + 1); };
+  // When a choice whose answer was lost can no longer be carried out.
+  const lateUntil = new Map<string, number>();
+  const late = (id: string) => (lateUntil.get(id) ?? 0) > Date.now();
   let reads = 0;
   let lastRead = 0;
 
@@ -183,11 +192,16 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
   /** A token for the account on the screen and no other: the site may have signed in someone else since it was drawn. */
   const token = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const idToken = await options.getIdToken();
+      const idToken = await Promise.race([
+        options.getIdToken(), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+      ]);
       return idToken && uidOfToken(idToken) === uid ? idToken : null;
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   };
 
@@ -199,32 +213,44 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (over || !idToken) return { kind: 'failed' };
     const read = await readProfileSharing(apiUrl, idToken, orgId, timeoutMs);
     if (over || read.kind === 'failed') return read;
-    if (mine < lastRead) return read; // a later read has been shown already
+    if (mine < lastRead) {
+      // A later read has been shown already, but it left the row this one is for as it was.
+      const own = owner && read.kind === 'ok' ? stateIn(read, owner) : null;
+      if (own) setState(owner!, own);
+      return read;
+    }
     lastRead = mine;
     if (read.kind === 'off') { show(NOTHING); return read; }
+    const rows = { ...view.rows };
     const children = read.status.children.map((c) => {
       const old = childOf(c.athleteId);
-      const busy = c.athleteId !== owner && (rowOf(c.athleteId).phase !== 'idle' || before.get(c.athleteId) !== turns.get(c.athleteId));
-      return busy && old ? { ...c, state: old.state } : c;
+      if (!old || c.athleteId === owner) return c;
+      if (rowOf(c.athleteId).phase !== 'idle' || before.get(c.athleteId) !== turns.get(c.athleteId)) return { ...c, state: old.state };
+      // Changed from elsewhere: what the row said about the state it had is over.
+      if (c.state !== old.state) rows[c.athleteId] = ROW;
+      return c;
     });
-    show({ ...view, status: { ...read.status, children } });
+    show({ status: { ...read.status, children }, rows });
     return read;
   };
   const stateIn = (read: ProfileSharingRead, id: string) => (read.kind === 'ok' ? read.status.children.find((c) => c.athleteId === id)?.state ?? null : null);
 
   const begin = (id: string) => {
     if (over || !childOf(id) || rowOf(id).phase === 'saving' || Date.now() - (settledAt.get(id) ?? -Infinity) < settleMs) return false;
-    turns.set(id, (turns.get(id) || 0) + 1);
+    turn(id);
     setRow(id, { phase: 'saving', message: null });
     return true;
   };
   const settle = (id: string, change: Partial<ProfileSharingRow>) => {
     if (over) return;
     settledAt.set(id, Date.now());
-    setRow(id, { phase: 'idle', ...change });
+    turn(id);
+    setRow(id, { phase: 'idle', pending: null, ...change });
   };
+  const unknown = (id: string, pending: ProfileSharingChoice | null) => settle(id, { phase: 'unknown', pending });
   const saved = (id: string, state: ProfileSharingState) => {
     if (over) return;
+    lateUntil.delete(id);
     setState(id, state);
     settle(id, { declined: false, reopened: false, message: null });
     options.onChange?.(id, state);
@@ -234,22 +260,25 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     /** The first read. Nothing is shown when it fails. */
     async load() { await refresh(); },
 
-    async choose(id: string, choice: ProfileSharingChoice) {
-      const wording = view.status?.wording; // the words on the screen as they pressed
-      if (!wording || rowOf(id).phase === 'unknown' || !begin(id)) return;
+    /** `wording`: what the button they pressed was drawn with. It may have changed since, and the server then says so. */
+    async choose(id: string, choice: ProfileSharingChoice, wording: Pick<ProfileSharingWording, 'version' | 'textHash'>) {
+      const { phase, pending } = rowOf(id);
+      if ((phase === 'unknown' && pending !== choice) || !begin(id)) return;
       const idToken = await token();
       if (over) return;
-      if (!idToken) { settle(id, { message: SIGNED_OUT }); return; }
+      if (!idToken) { settle(id, { ...(phase === 'unknown' ? { phase, pending } : {}), message: SIGNED_OUT }); return; }
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, wording, timeoutMs);
       if (over) return;
       if (answer.kind === 'saved') { saved(id, answer.state); return; }
       const read = await refresh(id);
       if (over || read.kind === 'off') return;
       const now = stateIn(read, id);
-      if (answer.kind === 'refused') { settle(id, { message: answer.message }); return; }
       if (now && DONE[choice].includes(now)) { saved(id, now); return; }
-      // Not there yet is not proof that it will not be: the first request may still be under way.
-      settle(id, { phase: 'unknown' });
+      // A refusal is the answer to this request only: one before it, cut off, may still be under way.
+      if (answer.kind === 'refused') { settle(id, { ...(late(id) ? { phase: 'unknown', pending: choice } : {}), message: answer.message }); return; }
+      // Not there yet is not proof that it will not be.
+      lateUntil.set(id, Date.now() + lateMs);
+      unknown(id, choice);
     },
 
     /** "Do not share" saves nothing, so it is only said once the server confirms that nothing is shared. */
@@ -258,18 +287,20 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const read = await refresh(id);
       if (over || read.kind === 'off') return;
       const now = stateIn(read, id);
-      if (!now) { settle(id, { phase: 'unknown' }); return; }
+      if (!now) { unknown(id, null); return; }
       settle(id, now === 'shared' ? { declined: false, message: 'This profile is shared already. Stop sharing to end that.' } : { declined: true, reopened: false });
     },
 
     /** Look again at a row that is not known. */
     async check(id: string) {
+      const { pending } = rowOf(id);
       if (!begin(id)) return;
       const was = childOf(id)?.state;
       const read = await refresh(id);
       if (over || read.kind === 'off') return;
       const now = stateIn(read, id);
-      if (!now) { settle(id, { phase: 'unknown' }); return; }
+      // Unchanged settles it only once the request that was cut off can no longer be carried out.
+      if (!now || (now === was && late(id))) { unknown(id, pending); return; }
       if (now !== was) saved(id, now); else settle(id, {});
     },
 
