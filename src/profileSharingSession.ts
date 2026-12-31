@@ -444,6 +444,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (over || !idToken || atScreen.uid !== uid) return false; // another may have been seen as this was told
     const whose = family; // finding out may have taken it up by one
     const began = ++looks;
+    const numbersBefore = new Set(entriesOf(`${PROFILE_SHARING_STORE}number:`).map(([name]) => name));
     const seenBefore = new Map((view.status?.children ?? []).map((c) => [c.athleteId, newestOf(c.athleteId)]));
     const read = await readProfileSharing(apiUrl, idToken, orgId, timeoutMs);
     if (over || whose !== family || read.kind === 'failed') return false;
@@ -467,7 +468,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const crossed = look?.revision === c.revision && look.state !== c.state && began <= look.learned; // with another card's
       if (crossed && !disputed.includes(c.athleteId)) disputed.push(c.athleteId);
       // Another tab has seen this number while the read was on its way, and may have seen the child taken off after it.
-      const overtaken = c.revision > (seenBefore.get(c.athleteId) ?? c.revision) && numberOf(keyOf(c.athleteId)) >= c.revision && look?.revision !== c.revision;
+      const known = seenBefore.get(c.athleteId);
+      const overtaken = (known === undefined ? c.revision > 0 && !numbersBefore.has(numberAt(keyOf(c.athleteId)) + c.revision) : c.revision > known) && numberOf(keyOf(c.athleteId)) >= c.revision && look?.revision !== c.revision;
       if (overtaken && !disputed.includes(c.athleteId)) disputed.push(c.athleteId);
       if (!crossed && c.revision >= (look?.revision ?? 0)) lastLook.set(keyOf(c.athleteId), { state: c.state, revision: c.revision, learned: looks });
       return later ? c : old;
@@ -585,8 +587,17 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (answer.kind !== 'unknown') heardHere(sentAt(key) + mine.id);
       cool();
       // For the card drawn in its place, if there is one: it may know better by now.
-      const handOn = () => { if (answer.kind === 'saved') void [...takers].find(([, of]) => of === cardKey)?.[0](id, choice, answer, readElsewhere); };
+      const handOn = () => {
+        if (answer.kind !== 'saved') return;
+        const next = [...takers].find(([, of]) => of === cardKey);
+        if (next) void next[0](id, choice, answer, readElsewhere); else leftOwed.set(key, answer.state); // or for the one drawn later
+      };
       if (over) { handOn(); return; }
+      if (whose !== family) { // nobody is signed in now, or somebody else: it is for this account's next read to show and to tell
+        if (answer.kind === 'saved') leftOwed.set(key, answer.state);
+        settle(id, null, { phase: 'unknown' });
+        return;
+      }
       const old = childOf(id);
       if (answer.kind === 'saved' && old) {
         // The club may have taken the child off since, which makes no new number: a read that says otherwise is asked again.

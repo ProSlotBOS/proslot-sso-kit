@@ -128,12 +128,13 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           const off = row.phase === 'saving' || view.cooling;
           const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.
-          const press = (label: string, act: () => void) => (
-            <button key={`${wording.textHash}|${c.revision}|${label}`} type="button" disabled={off} aria-label={`${label}: ${name}`} onClick={act}
-              style={{ ...button, opacity: off ? 0.6 : 1, cursor: off ? 'default' : 'pointer' }}>{label}</button>
+          const press = (label: string, act: () => void, aside = false) => (
+            <button key={`${wording.textHash}|${c.revision}|${label}`} type="button" disabled={off} aria-label={`${label}: ${name}`} onClick={(e) => { if (e.detail < 2) act(); }} // the second click of two is for the button that was there
+              style={{ ...button, ...(aside ? { marginLeft: 'auto' } : {}), opacity: off ? 0.6 : 1, cursor: off ? 'default' : 'pointer' }}>{label}</button>
           );
           const share = () => press(wording.agree, () => { void session.current?.choose(id, 'share', shown); });
-          const stop = () => press(wording.withdraw, () => { void session.current?.choose(id, 'stop', shown); });
+          // Not where the button for sharing was: a slow second click must not end what the first began.
+          const stop = () => press(wording.withdraw, () => { void session.current?.choose(id, 'stop', shown); }, true);
           const decline = () => press(wording.decline, () => { void session.current?.decline(id); });
           const buttons = () => {
             if (row.phase === 'unknown') return [
