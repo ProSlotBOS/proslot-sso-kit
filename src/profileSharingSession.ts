@@ -234,6 +234,10 @@ const tellers = new Map<(id: string, state: ProfileSharingState) => boolean, str
 const takers = new Map<(id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }) => Promise<void>, string>();
 /** How each card on this page hears which account one of them has found signed in: there is one sign-in, whatever each was drawn for. */
 const accountSeen = new Set<(uid: string) => void>();
+/** That account, and how many times it has been another than before. */
+let atScreen = { uid: '', seen: 0 };
+/** What any card on this page last read or saved of a child: the club may take one off without a new number, and only one card see it. */
+const lastLook = new Map<string, { state: ProfileSharingState; revision: number }>();
 /** What was last told of a child, so that a change is told once, however many requests asked for it. */
 const told = new Map<string, string>();
 
@@ -297,15 +301,17 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   /** A token for the account on the screen and no other: the site may have signed in someone else since it was drawn. */
   const token = async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const before = atScreen.seen;
     try {
       const idToken = await Promise.race([
         options.getIdToken(), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
       ]);
       const whose = idToken ? uidOfToken(idToken) : null;
-      if (whose && whose !== uid) {
+      if (whose && whose !== atScreen.uid) {
+        if (atScreen.seen !== before) return null; // asked for before another account was seen, and answered after
         // Somebody else is at the screen now: another family's children are not for them to see, on this card or any other.
+        atScreen = { uid: whose, seen: before + 1 };
         for (const seen of [...accountSeen]) seen(whose);
-        accountIs(whose); // this card may have gone from the list
       }
       return idToken && whose === uid ? idToken : null;
     } catch {
@@ -336,7 +342,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (!over && unsureSince.has(id)) { owed.set(id, state); return; } // two answers disagree: said when one has settled it
     owed.delete(id);
     const what = `${revision}|${state}`;
-    if (over || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
+    if (over || atScreen.uid !== uid || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
     told.set(keyOf(id), what);
     const beside = [...tellers].filter(([t, of]) => t !== teller && of === cardKey).map(([t]) => t);
     if (![teller, ...beside].some((t) => t(id, state))) told.delete(keyOf(id)); // a card drawn later may have someone to tell
@@ -415,6 +421,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const later = !old || c.revision > old.revision || (c.revision === old.revision && mine > (knownAt.get(c.athleteId) ?? 0));
       if (old && c.revision === old.revision && c.state !== old.state && mine <= (learnedAt.get(c.athleteId) ?? 0)) disputed.push(c.athleteId);
       if (later) { knownAt.set(c.athleteId, mine); learnedAt.set(c.athleteId, reads); }
+      if (later && c.revision >= (lastLook.get(keyOf(c.athleteId))?.revision ?? 0)) lastLook.set(keyOf(c.athleteId), { state: c.state, revision: c.revision });
       return later ? c : old;
     });
     // A read that a later one has overtaken still counts for what it says of each child, not for the list or the wording.
@@ -533,10 +540,12 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const old = childOf(id);
       if (answer.kind === 'saved' && old) {
         // The club may have taken the child off since, which makes no new number: a read that says otherwise is asked again.
-        const disputed = old.revision === answer.revision && (old.state !== answer.state || split.has(id));
+        const look = lastLook.get(key);
+        const disputed = (old.revision === answer.revision && (old.state !== answer.state || split.has(id))) || (look?.revision === answer.revision && look.state !== answer.state);
         if (answer.revision >= Math.max(old.revision, numberOf(key)) && !disputed) {
           unsureSince.delete(id);
           split.delete(id);
+          lastLook.set(key, { state: answer.state, revision: answer.revision });
           knownAt.set(id, ++reads); // over any read that began before this
           learnedAt.set(id, reads);
           show({ ...view, status: { ...view.status!, children: view.status!.children.map((c) => (c.athleteId === id ? { ...c, state: answer.state, revision: answer.revision } : c)) } });

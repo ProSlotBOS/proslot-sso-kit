@@ -46,7 +46,7 @@ const button: React.CSSProperties = {
 const IDLE: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
 
 /** What a row says of where things stand. Only what the server confirmed, and nothing about what a club keeps of its own. */
-export function profileSharingText(child: Pick<ProfileSharingChild, 'state'>, row: ProfileSharingRow, club: string): string {
+export function profileSharingText(child: Pick<ProfileSharingChild, 'state' | 'revision'>, row: ProfileSharingRow, club: string): string {
   if (row.phase === 'saving') return 'Saving…';
   if (row.phase === 'unknown') {
     return row.pending ? 'We could not confirm whether that was saved. It may still go through in the next ten minutes. Check again, or repeat your choice.'
@@ -55,7 +55,8 @@ export function profileSharingText(child: Pick<ProfileSharingChild, 'state'>, ro
   if (child.state === 'shared') return `Shared with ${club}.`;
   if (child.state === 'already_at_club') return `${club} already has this profile. Contact the club to change that.`;
   if (child.state === 'withdrawn') return `Sharing with ${club} was stopped.`;
-  return row.declined ? `Not shared with ${club}.` : 'Not shared. You have not chosen yet.';
+  // A choice was made before, and the club has since taken the child off.
+  return row.declined || child.revision > 0 ? `Not shared with ${club}.` : 'Not shared. You have not chosen yet.';
 }
 
 export function ProfileSharingCard(props: ProfileSharingCardProps) {

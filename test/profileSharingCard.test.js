@@ -1432,3 +1432,62 @@ live('a fault in what the site does with a change leaves the card working', asyn
     assert.deepEqual([o.state('a'), o.row('a').phase], ['withdrawn', 'idle']);
   } finally { console.error = error; }
 });
+
+live('a card for the next account takes down one still there for the last, and what that one had held up', async () => {
+  const s = server({ a: 'not_shared' });
+  let give;
+  let hold = false;
+  const mum = open({ timeoutMs: 1000, getIdToken: () => (hold ? new Promise((r) => { give = () => r(tokenFor('mum')); }) : Promise.resolve(tokenFor('mum'))) });
+  await mum.session.load();
+  hold = true;
+  const saving = mum.session.choose('a', 'share', mum.shown('a'));
+  await until(() => give);
+  const dad = open({ orgId: `club${club}`, uid: 'dad', getIdToken: async () => tokenFor('dad') });
+  await dad.session.load();
+  assert.equal(mum.view.status, null);
+  give(); await saving;
+  assert.deepEqual([s.sent('POST'), dad.state('a')], [0, 'not_shared']); // nor does the old answer take the new card down
+  mum.session.end(); dad.session.end();
+});
+
+live('a late answer is not told once another account was seen, even when the next look fails', async () => {
+  const s = server({ a: 'not_shared' });
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const late = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  first.session.end();
+  let token = tokenFor('dad');
+  const next = open({ orgId: `club${club}`, getIdToken: async () => token });
+  await next.session.load();
+  token = null;
+  answer(); await late;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(next.changes, []);
+  next.session.end();
+});
+
+live('a late answer that another card has read past is looked at again', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const beside = open({ orgId: `club${club}` });
+  await beside.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  s.states.a = 'not_shared';
+  await beside.session.resumed();
+  answer(); await saving;
+  assert.deepEqual([o.state('a'), beside.state('a'), o.changes, beside.changes], ['not_shared', 'not_shared', [], []]);
+  o.session.end(); beside.session.end();
+});
+
+test('a child the club took off after a choice is not said to have none', () => {
+  const row = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
+  assert.equal(profileSharingText({ state: 'not_shared', revision: 0 }, row, 'Club A'), 'Not shared. You have not chosen yet.');
+  assert.equal(profileSharingText({ state: 'not_shared', revision: 1 }, row, 'Club A'), 'Not shared with Club A.');
+});
