@@ -2033,3 +2033,49 @@ live('a read from before a saved choice does not use up the news of it', async (
   await second.session.resumed();
   assert.deepEqual([second.state('a'), [...first.changes, ...second.changes]], ['shared', [['a', 'shared']]]);
 });
+
+live('a child the club takes off under the same number is seen by every card on the page', async () => {
+  const s = server({ a: 'shared' });
+  const one = open();
+  const two = open({ orgId: `club${club}` });
+  await one.session.load();
+  await two.session.load();
+  s.states.a = 'not_shared';
+  await one.session.resumed();
+  await until(() => two.state('a') === 'not_shared');
+});
+
+live('a parent who no longer has the child on their list is not told of a late answer', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  const sharing = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  first.session.end();
+  delete s.states.a;
+  const second = open({ orgId: `club${club}` });
+  await second.session.load();
+  answer(); await sharing;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([first.changes, second.changes], [[], []]);
+});
+
+live('a saved choice is told to the first card that has someone to tell', async () => {
+  const s = server({ a: 'not_shared' });
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  const sharing = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  first.session.end();
+  answer(); await sharing;
+  const quiet = open({ orgId: `club${club}`, onChange: undefined });
+  await quiet.session.load();
+  quiet.session.end();
+  const third = open({ orgId: `club${club}` });
+  await third.session.load();
+  assert.deepEqual(third.changes, [['a', 'shared']]);
+});
