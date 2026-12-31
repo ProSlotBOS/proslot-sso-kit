@@ -195,16 +195,21 @@ function drop(name: string) {
   inPage.delete(name);
   try { store()?.removeItem(name); } catch { /* not allowed */ }
 }
-/** The entries under this name. One long past its time is thrown away. */
-function entries(prefix: string): any[] {
+/** Throws away what is long past its time, by the server's clock: a device's can be set. */
+function tidy(now: number) {
+  for (const kind of ['sent:', 'number:']) for (const [name, value] of entriesOf(PROFILE_SHARING_STORE + kind)) if (value.until + LITTER_MS < now) drop(name);
+}
+/** The entries under this name. */
+const entries = (prefix: string): any[] => entriesOf(prefix).map(([, value]) => value);
+function entriesOf(prefix: string): [string, any][] {
   const names = new Set([...inPage.keys()].filter((n) => n.startsWith(prefix)));
   const s = store();
   try { for (let i = 0; s && i < s.length; i += 1) { const n = s.key(i); if (n?.startsWith(prefix)) names.add(n); } } catch { /* not allowed */ }
-  const found: any[] = [];
+  const found: [string, any][] = [];
   for (const name of names) {
     let value: any = null;
     try { value = JSON.parse(inPage.get(name) ?? s?.getItem(name) ?? 'null'); } catch { /* not ours to read */ }
-    if (Number.isInteger(value?.revision) && value.until + LITTER_MS > Date.now()) found.push(value); else drop(name);
+    if (Number.isInteger(value?.revision) && Number.isFinite(value.until)) found.push([name, value]); else drop(name);
   }
   return found;
 }
@@ -223,6 +228,8 @@ const coolUntil = new Map<string, number>();
 const held = new Map<string, Held[]>();
 /** The cards on this page, by how each is told of an entry another has written or taken away. */
 const onThisPage = new Map<(entry: string) => void, string>();
+/** How each card on this page tells its site, by account and club: the card that learns of a change may have nobody to tell. */
+const tellers = new Map<(id: string, state: ProfileSharingState) => boolean, string>();
 /** What was last told of a child, so that a change is told once, however many requests asked for it. */
 const told = new Map<string, string>();
 
@@ -288,18 +295,22 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     heardHere(numberAt(keyOf(id)));
   };
 
+  const teller = (id: string, state: ProfileSharingState) => (options.onChange ? options.onChange(id, state) !== false : false);
   /** Tell the site of a change, once, and only of the last one known of. */
   const tell = (id: string, state: ProfileSharingState, revision: number) => {
     const what = `${revision}|${state}`;
     if (over || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
     told.set(keyOf(id), what);
-    if (options.onChange?.(id, state) === false) told.delete(keyOf(id)); // another card on the page may have someone to tell
+    const beside = [...tellers].filter(([t, of]) => t !== teller && of === cardKey).map(([t]) => t);
+    if (![teller, ...beside].some((t) => t(id, state))) told.delete(keyOf(id)); // a card drawn later may have someone to tell
   };
 
   /**
    * The last choice for this child still unanswered. One is settled once there has been a choice after it was made (its own, or a
    * later one: the server then refuses it), and once a read that began after its time was up does not show it (`readAt`, by
-   * the server's clock; null: no such read). `already_at_club` is reached with no new number.
+   * the server's clock; null: no such read). A read that shows the child there under the same number (the club added or took
+   * off the child, which makes no new one) may be older than the share, so only time settles that. A stop is carried out
+   * whenever it arrives; one that arrives that late takes away what they asked to have taken away.
    */
   const stillPending = (child: ProfileSharingChild, readAt: number | null): Pending | null => {
     const key = keyOf(child.athleteId);
@@ -311,7 +322,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     }
     for (const h of held.get(key) ?? []) {
       const { p } = h;
-      const settled = child.revision > p.revision || (readAt !== null && child.revision === p.revision && DONE[p.choice].includes(child.state))
+      const settled = child.revision > p.revision || (readAt !== null && p.choice === 'stop' && child.revision === p.revision && DONE.stop.includes(child.state))
         || (readAt !== null && readAt > p.until);
       if (!settled) { if (!last || p.until >= last.until) last = p; continue; }
       letGo(child.athleteId, (x) => x === h);
@@ -352,6 +363,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (over || read.kind === 'failed') return false;
     const begun = read.kind === 'ok' ? read.status.now ?? Date.now() : 0;
     if (read.kind === 'ok') seenAt = { server: begun, page: performance.now() };
+    if (read.kind === 'ok' && read.status.now) tidy(begun);
     const newest = mine > lastRead;
     if (read.kind === 'off') {
       if (newest) { lastRead = mine; show(NOTHING); }
@@ -555,9 +567,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     },
 
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */
-    end() { over = true; onThisPage.delete(hear); },
+    end() { over = true; onThisPage.delete(hear); tellers.delete(teller); },
   };
   const hear = (entry: string) => { void session.heard(entry); };
   onThisPage.set(hear, cardKey);
+  tellers.set(teller, cardKey);
   return session;
 }

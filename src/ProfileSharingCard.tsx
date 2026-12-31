@@ -68,6 +68,8 @@ export function ProfileSharingCard(props: ProfileSharingCardProps) {
 const useCommitEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect; // a layout effect warns in a prerender
 
 const spaced = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim();
+/** A name as it looks: without what has no shape of its own, and in one case. */
+const looks = (s: string) => spaced(s.normalize('NFKC').replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}]/gu, (c) => (/\s/.test(c) ? ' ' : ''))).toLowerCase();
 /** How a child is named on the card: by their birthday too where two have one name. */
 const nameOf = (c: ProfileSharingChild) => (spaced([c.firstName, c.lastName].filter(Boolean).join(' ')) || 'Your child')
   + (c.born ? `, born ${c.born}` : c.born === null ? ', no birthday on file' : '');
@@ -121,7 +123,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           const id = c.athleteId;
           const name = nameOf(c);
           // Two rows a parent could not tell apart: neither is shared by a guess.
-          const alike = status.children.some((o) => o !== c && nameOf(o).toLowerCase() === name.toLowerCase());
+          const alike = status.children.some((o) => o !== c && looks(nameOf(o)) === looks(name));
           const off = row.phase === 'saving' || view.cooling;
           const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.

@@ -1040,3 +1040,50 @@ live('a card with nobody to tell leaves the telling to the one beside it', async
   answer(); await sending;
   assert.deepEqual(o.changes, [['a', 'shared']]);
 });
+
+live('a read begun before another tab\'s share does not settle it', async () => {
+  const s = server({ a: 'shared' });
+  s.rev.a = 1;
+  const o = open();
+  let give;
+  const old = s.read();
+  s.hooks.GET = () => new Promise((r) => { give = () => r(old); });
+  const loading = o.session.load();
+  await until(() => give);
+  delete s.hooks.GET;
+  s.states.a = 'not_shared'; // the club took the child off its list
+  const tab = await anotherTab();
+  await tab.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await tab.session.choose('a', 'share', tab.shown('a'));
+  give(); await loading;
+  assert.deepEqual([o.row('a').phase, [...kept.keys()].filter((k) => k.includes(':sent:') && k.includes(`club${club}`)).length], ['unknown', 1]);
+});
+
+live('a device clock set far forward does not throw away a share still on its way', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  const now = Date.now;
+  Date.now = () => now() + 200 * 24 * 60 * 60_000;
+  try {
+    const tab = await anotherTab();
+    await tab.session.load();
+    assert.deepEqual([tab.row('a').phase, tab.row('a').pending], ['unknown', 'share']);
+  } finally { Date.now = now; }
+});
+
+live('a change learned of by a card with nobody to tell is told by the one beside it', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const mute = open({ orgId: `club${club}`, onChange: undefined });
+  await mute.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.set('a', 'shared'); // it lands after all
+  await mute.session.check('a');
+  assert.deepEqual(o.changes, [['a', 'shared']]);
+});
