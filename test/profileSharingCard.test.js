@@ -9,7 +9,7 @@ import { ProfileSharingCard, profileSharingText } from '../dist/ProfileSharingCa
 
 // The tab's own storage, as a browser has it.
 const kept = new Map();
-globalThis.sessionStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, String(v)); }, removeItem: (k) => { kept.delete(k); } };
+globalThis.localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, String(v)); }, removeItem: (k) => { kept.delete(k); } };
 const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
 const tokenFor = (uid) => [b64({ alg: 'none' }), b64({ user_id: uid, sub: uid }), 'x'].join('.');
 const wording = { version: 'v1', textHash: 'h1', final: false, club: 'Club A', title: 'Share with Club A?', body: 'Club A {club}', agree: 'Share', decline: 'Do not share', withdraw: 'Stop' };
@@ -473,11 +473,67 @@ live('a refusal that cannot be looked into leaves the state unknown, and an over
   assert.deepEqual(o.changes, []);
 });
 
-live('stop pressed on a screen that is out of date still stops', async () => {
+live('stop pressed on a screen that is out of date says so, shows where things stand, and undoes no later share by itself', async () => {
   const s = server({ a: 'shared' });
   const o = open();
   await o.session.load();
   s.set('a', 'withdrawn'); s.set('a', 'shared'); // the other parent
   await o.session.choose('a', 'stop', o.shown('a'));
-  assert.deepEqual([s.sent('DELETE'), s.states.a, o.state('a'), o.row('a').phase], [2, 'withdrawn', 'withdrawn', 'idle']);
+  assert.deepEqual([s.sent('DELETE'), s.states.a, o.state('a'), o.row('a').phase, o.row('a').message], [1, 'shared', 'shared', 'idle', 'This choice has changed.']);
+  await o.session.choose('a', 'stop', o.shown('a'));
+  assert.deepEqual([s.states.a, o.state('a')], ['withdrawn', 'withdrawn']);
+});
+
+live('a second tab knows of a choice the first has sent, and does not confirm "Do not share" over it', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const other = await import('../dist/profileSharingSession.js?tab2');
+  let view;
+  const tab = other.createProfileSharingSession({ apiUrl: 'https://api.test/', orgId: `club${club}`, uid: 'mum', settleMs: 0, getIdToken: async () => tokenFor('mum'), onView: (v) => { view = v; } });
+  await tab.load();
+  let answer;
+  s.hooks.POST = () => new Promise((r) => { answer = () => r(s.apply('a', 'POST')); });
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  await tab.decline('a');
+  assert.deepEqual([view.rows.a.phase, view.rows.a.pending], ['unknown', 'share']);
+  answer(); await sending;
+  await tab.check('a');
+  assert.deepEqual([view.status.children[0].state, view.rows.a.phase], ['shared', 'idle']);
+});
+
+live('a read begun before a failed look does not settle the row', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const gives = [];
+  const old = s.read();
+  s.hooks.GET = () => new Promise((r) => { gives.push(r); });
+  const first = o.session.decline('b');
+  await until(() => gives.length === 1);
+  s.set('a', 'shared');
+  const second = o.session.decline('a');
+  await until(() => gives.length === 2);
+  gives[1](json(500, {})); await second;
+  gives[0](old); await first;
+  assert.equal(o.row('a').phase, 'unknown');
+  s.hooks.GET = undefined;
+  await o.session.check('a');
+  assert.deepEqual([o.state('a'), o.row('a').phase], ['shared', 'idle']);
+});
+
+live('a card drawn anew straight after a change keeps its buttons off as long', async () => {
+  server({ a: 'not_shared' });
+  const o = open({ settleMs: 60 });
+  await o.session.load();
+  await o.session.choose('a', 'share', o.shown('a'));
+  o.session.end();
+  const back = open({ orgId: `club${club}`, settleMs: 60 });
+  await back.session.load();
+  await back.session.choose('a', 'stop', back.shown('a'));
+  assert.deepEqual([back.state('a'), back.row('a').cooling], ['shared', true]);
+  await until(() => !back.row('a').cooling);
+  await back.session.choose('a', 'stop', back.shown('a'));
+  assert.equal(back.state('a'), 'withdrawn');
 });
