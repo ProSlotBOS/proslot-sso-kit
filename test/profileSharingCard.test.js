@@ -1620,3 +1620,59 @@ live('a saved choice that could not be read again is still told once it can', as
   await o.session.check('a');
   assert.deepEqual([o.state('a'), o.row('a').phase, o.changes], ['shared', 'idle', [['a', 'shared']]]);
 });
+
+live('two answers in one turn: a read for the account that was there is not begun', async () => {
+  const s = server({ a: 'not_shared' });
+  const aunt = open({ uid: 'aunt', getIdToken: async () => tokenFor('aunt') });
+  await aunt.session.load(); aunt.session.end();
+  const gives = [];
+  const o = open({ timeoutMs: 1000, getIdToken: () => (gives.length < 2 ? new Promise((r) => { gives.push(r); }) : Promise.resolve(tokenFor('dad'))) });
+  const reads = s.sent('GET');
+  const both = [o.session.load(), o.session.load()];
+  gives[0](tokenFor('mum')); gives[1](tokenFor('dad'));
+  await Promise.all(both);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual([o.view.status, s.sent('GET') - reads], [null, 0]);
+});
+
+live('a card no longer on the page does not say who is signed in', async () => {
+  server({ a: 'not_shared' });
+  let give;
+  const mum = open({ timeoutMs: 1000, getIdToken: () => new Promise((r) => { give = () => r(tokenFor('mum')); }) });
+  const loading = mum.session.load();
+  mum.session.end();
+  const dad = open({ uid: 'dad', getIdToken: async () => tokenFor('dad') });
+  await dad.session.load();
+  give(); await loading;
+  assert.ok(dad.view.status);
+});
+
+live('a late answer whose number was seen before it came is looked at again', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  await o.session.resumed(); // shared, by this card
+  s.states.a = 'not_shared'; // and another tab alone sees this
+  answer(); await saving;
+  assert.deepEqual([o.state('a'), o.changes.filter(([, state]) => state === 'shared').length], ['not_shared', 0]);
+});
+
+live('an old read is known for one when the browser has let go of what it kept', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let old;
+  s.hooks.GET = () => new Promise((r) => { const seen = s.read(); old = () => r(seen); });
+  const beside = open({ orgId: `club${club}`, timeoutMs: 1000 });
+  const loading = beside.session.load();
+  await until(() => old);
+  s.hooks.GET = null;
+  await o.session.choose('a', 'share', o.shown('a'));
+  kept.clear();
+  old(); await loading;
+  assert.equal(beside.row('a').phase, 'unknown');
+});

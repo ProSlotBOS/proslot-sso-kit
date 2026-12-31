@@ -292,6 +292,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const keyOf = (id: string) => JSON.stringify([apiUrl, orgId, uid, id]);
   const cardKey = JSON.stringify([apiUrl, orgId, uid]);
 
+  /** The highest number seen for the child, by any tab, or by this page should the browser have let go of what it kept. */
+  const newestOf = (id: string) => Math.max(numberOf(keyOf(id)), lastLook.get(keyOf(id))?.revision ?? 0);
+
   /** The account a card on this page has found signed in. */
   const accountIs = (whose: string) => {
     if (whose === uid) {
@@ -329,6 +332,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     for (let asked = 1; asked <= 3; asked += 1) {
       const before = atScreen.seen;
       const idToken = await askToken();
+      if (over) return null; // no longer on the page: not one to say who is
       const whose = idToken ? uidOfToken(idToken) : null;
       if (!whose) return null;
       if (whose !== atScreen.uid) {
@@ -401,7 +405,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
   /** Once a later number has been seen, the child is not known until a read begun after that, however long it takes. */
   const outOfDate = (child: ProfileSharingChild) => {
-    if (child.revision < numberOf(keyOf(child.athleteId))) unsureSince.set(child.athleteId, reads);
+    if (child.revision < newestOf(child.athleteId)) unsureSince.set(child.athleteId, reads);
     return unsureSince.has(child.athleteId);
   };
 
@@ -423,7 +427,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const refresh = async (): Promise<boolean> => {
     const mine = ++reads;
     const idToken = await token();
-    if (over || !idToken) return false;
+    if (over || !idToken || atScreen.uid !== uid) return false; // another may have been seen as this was told
     const whose = family; // finding out may have taken it up by one
     const began = ++looks;
     const read = await readProfileSharing(apiUrl, idToken, orgId, timeoutMs);
@@ -552,8 +556,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs, choice === 'share' ? Math.floor(mine.until - lateMs / 2) : null);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
       // The number it made is kept first: no other tab may see the choice gone with nothing to show for it.
-      // Another tab may have read past it: what it saw is not known here.
-      const readElsewhere = answer.kind === 'saved' && numberOf(key) >= answer.revision && lastLook.get(key)?.revision !== answer.revision;
+      // Its number was seen before it came, here or in another tab, and the club may have taken the child off since then.
+      const readElsewhere = answer.kind === 'saved' && newestOf(id) >= answer.revision;
       if (answer.kind === 'saved') noted(id, answer.revision, [sentAt(key) + mine.id]);
       if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
       if (answer.kind !== 'unknown') letGo(id, (h) => h.p.id === mine.id);
