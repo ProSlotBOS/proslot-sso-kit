@@ -1379,3 +1379,56 @@ live('a late save does not settle what two reads disagreed about', async () => {
   await o.session.check('a');
   assert.deepEqual([o.state('a'), o.row('a').phase, o.changes], ['not_shared', 'idle', []]);
 });
+
+live('one card that finds somebody else signed in takes down every other for the account that was there', async () => {
+  const s = server({ a: 'not_shared' });
+  let give;
+  let hold = false;
+  const o = open({ timeoutMs: 1000, getIdToken: () => (hold ? new Promise((r) => { give = () => r(tokenFor('mum')); }) : Promise.resolve(tokenFor('mum'))) });
+  await o.session.load();
+  const beside = open({ orgId: `club${club}` });
+  await beside.session.load();
+  hold = true;
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => give);
+  beside.uid = 'dad';
+  await beside.session.resumed();
+  assert.deepEqual([o.view.status, beside.view.status], [null, null]);
+  give(); await saving;
+  assert.equal(s.sent('POST'), 0);
+  o.session.end(); beside.session.end();
+});
+
+live('a warning about an earlier try goes when another tab has seen how it ended', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.hooks.POST = () => json(409, { error: 'Not now.', reason: 'other' });
+  await o.session.choose('a', 'share', o.shown('a'));
+  assert.match(o.row('a').message, /An earlier one may still/);
+  const tab = await anotherTab();
+  await tab.session.load();
+  const entry = [...kept.keys()].find((k) => k.includes(':sent:') && k.includes(`club${club}`));
+  await tab.session.choose('a', 'share', tab.shown('a'));
+  kept.delete(entry);
+  await tab.session.heard(entry);
+  await tab.session.resumed();
+  assert.deepEqual([tab.row('a').phase, tab.row('a').message], ['idle', null]);
+});
+
+live('a fault in what the site does with a change leaves the card working', async () => {
+  const s = server({ a: 'not_shared' });
+  const { error } = console;
+  console.error = () => {};
+  try {
+    const o = open({ onChange: () => { throw new Error('site'); } });
+    await o.session.load();
+    s.hooks.POST = (id) => { s.apply(id, 'POST'); throw new Error('cut off'); };
+    await o.session.choose('a', 'share', o.shown('a'));
+    assert.deepEqual([o.state('a'), o.row('a').phase], ['shared', 'idle']);
+    await o.session.choose('a', 'stop', o.shown('a'));
+    assert.deepEqual([o.state('a'), o.row('a').phase], ['withdrawn', 'idle']);
+  } finally { console.error = error; }
+});

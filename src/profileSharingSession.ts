@@ -232,6 +232,8 @@ const onThisPage = new Map<(entry: string) => void, string>();
 const tellers = new Map<(id: string, state: ProfileSharingState) => boolean, string>();
 /** How each card on this page takes over what one before it had saved, by account and club. */
 const takers = new Map<(id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }) => Promise<void>, string>();
+/** How each card on this page hears which account one of them has found signed in: there is one sign-in, whatever each was drawn for. */
+const accountSeen = new Set<(uid: string) => void>();
 /** What was last told of a child, so that a change is told once, however many requests asked for it. */
 const told = new Map<string, string>();
 
@@ -283,6 +285,15 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const keyOf = (id: string) => JSON.stringify([apiUrl, orgId, uid, id]);
   const cardKey = JSON.stringify([apiUrl, orgId, uid]);
 
+  /** The account a card on this page has found signed in. */
+  const accountIs = (whose: string) => {
+    if (whose === uid) return;
+    family += 1;
+    lastRead = 0;
+    owed.clear();
+    show(NOTHING);
+  };
+
   /** A token for the account on the screen and no other: the site may have signed in someone else since it was drawn. */
   const token = async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -292,11 +303,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       ]);
       const whose = idToken ? uidOfToken(idToken) : null;
       if (whose && whose !== uid) {
-        // Somebody else is at the screen now: another family's children are not for them to see.
-        family += 1;
-        lastRead = 0;
-        owed.clear();
-        show(NOTHING);
+        // Somebody else is at the screen now: another family's children are not for them to see, on this card or any other.
+        for (const seen of [...accountSeen]) seen(whose);
+        accountIs(whose); // this card may have gone from the list
       }
       return idToken && whose === uid ? idToken : null;
     } catch {
@@ -317,7 +326,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     heardHere(at + revision);
   };
 
-  const teller = (id: string, state: ProfileSharingState) => (options.onChange ? options.onChange(id, state) !== false : false);
+  /** What the site does with it, and any fault in that, is the site's: the card goes on. */
+  const teller = (id: string, state: ProfileSharingState) => {
+    if (!options.onChange) return false;
+    try { return options.onChange(id, state) !== false; } catch (err) { console.error('[ProfileSharingCard] onChange failed', err); return true; }
+  };
   /** Tell the site of a change, once, and only of the last one known of. */
   const tell = (id: string, state: ProfileSharingState, revision: number) => {
     if (!over && unsureSince.has(id)) { owed.set(id, state); return; } // two answers disagree: said when one has settled it
@@ -606,7 +619,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         behind = behind || (row.phase === 'unknown' && sentFor(keyOf(c.athleteId)).length === 0) || c.revision < numberOf(keyOf(c.athleteId));
         const phase = pending || outOfDate(c) ? 'unknown' as const : 'idle' as const;
         if (phase === row.phase && pending === row.pending) continue;
-        rows[c.athleteId] = { ...row, phase, pending };
+        rows[c.athleteId] = { ...row, phase, pending, ...(row.pending && !pending ? { message: null } : {}) };
         changed = true;
       }
       if (changed) { cool(); show({ ...view, rows }); }
@@ -614,7 +627,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     },
 
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */
-    end() { over = true; onThisPage.delete(hear); tellers.delete(teller); takers.delete(taker); },
+    end() { over = true; onThisPage.delete(hear); tellers.delete(teller); takers.delete(taker); accountSeen.delete(accountIs); },
   };
   const taker = async (id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }) => {
     const whose = family;
@@ -628,5 +641,6 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   onThisPage.set(hear, cardKey);
   tellers.set(teller, cardKey);
   takers.set(taker, cardKey);
+  accountSeen.add(accountIs);
   return session;
 }
