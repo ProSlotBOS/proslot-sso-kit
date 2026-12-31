@@ -455,6 +455,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const began = ++looks;
     const numbersBefore = new Set(entriesOf(`${PROFILE_SHARING_STORE}number:`).map(([name]) => name));
     const seenBefore = new Map((view.status?.children ?? []).map((c) => [c.athleteId, newestOf(c.athleteId)]));
+    const looksBefore = new Map(entriesOf(lookAt(`${cardKey.slice(0, -1)},`)).map(([name, was]) => [name, JSON.stringify(was)]));
     const read = await readProfileSharing(apiUrl, idToken, orgId, timeoutMs);
     if (over || whose !== family || read.kind === 'failed') return false;
     const begun = read.kind === 'ok' ? read.status.now ?? Date.now() : 0;
@@ -468,6 +469,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (!newest && !view.status) return false; // the card went away since
     // The club may take a child off without a new number: two answers under one number that crossed are asked about again.
     const disputed: string[] = [];
+    const doubted: string[] = []; // seen to be gone meanwhile
     const moved: { id: string; state: string; revision: number }[] = []; // seen otherwise than any card here or in another tab last did
     const merged = read.status.children.map((c) => {
       const old = childOf(c.athleteId);
@@ -482,7 +484,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const overtaken = (known === undefined ? c.revision > 0 && !numbersBefore.has(numberAt(keyOf(c.athleteId)) + c.revision) : c.revision > known) && numberOf(keyOf(c.athleteId)) >= c.revision && look?.revision !== c.revision;
       if (overtaken && !disputed.includes(c.athleteId)) disputed.push(c.athleteId);
       const before = entriesOf(lookAt(keyOf(c.athleteId)))[0]?.[1];
-      if (!crossed && !overtaken && (!before || (before.revision <= c.revision && before.state !== c.state))) moved.push({ id: c.athleteId, state: c.state, revision: c.revision });
+      // Read otherwise in another tab, or by another card, while this was on its way: which is the later, only one more read says.
+      const since = !!before && before.state !== c.state && before.revision >= c.revision && looksBefore.get(lookAt(keyOf(c.athleteId))) !== JSON.stringify(before);
+      if (since && before.state === 'gone') doubted.push(c.athleteId);
+      else if (since && !disputed.includes(c.athleteId)) disputed.push(c.athleteId);
+      if (!since && !crossed && !overtaken && (!before || (before.revision <= c.revision && before.state !== c.state))) moved.push({ id: c.athleteId, state: c.state, revision: c.revision });
       if (!crossed && c.revision >= (look?.revision ?? 0)) lastLook.set(keyOf(c.athleteId), { state: c.state, revision: c.revision, learned: looks });
       return later ? c : old;
     });
@@ -491,6 +497,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     // Two reads that crossed and name different children: either may be the later, so one that is not on both is not shown until
     // a read of its own says.
     const inDoubt = new Set(listed && began <= listed.learned ? [...listed.ids, ...byId.keys()].filter((id) => !listed!.ids.has(id) || !byId.has(id)) : []);
+    for (const id of doubted) { inDoubt.add(id); drop(lookAt(keyOf(id))); }
     listed = { ids: new Set(byId.keys()), learned: looks };
     const status = newest ? { ...read.status, children: merged.filter((c) => !inDoubt.has(c.athleteId)) }
       : { ...view.status!, children: view.status!.children.filter((c) => !inDoubt.has(c.athleteId)).map((c) => byId.get(c.athleteId) || c) };
@@ -636,6 +643,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
           unsureSince.delete(id);
           split.delete(id);
           lastLook.set(key, { state: answer.state, revision: answer.revision, learned: ++looks });
+          put(lookAt(key), { state: answer.state, revision: answer.revision, until: serverNow() });
           knownAt.set(id, ++reads); // over any read that began before this
           learnedAt.set(id, reads);
           show({ ...view, status: { ...view.status!, children: view.status!.children.map((c) => (c.athleteId === id ? { ...c, state: answer.state, revision: answer.revision } : c)) } });
@@ -712,7 +720,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         const found = entriesOf(entry!)[0]?.[1];
         if (!found || (found.state === other.state && found.revision === other.revision) || found.revision < other.revision) return;
         unsureSince.set(other.athleteId, reads); // whatever is on its way for them now is from before this
-        if (found.state === 'gone') show({ ...view, status: { ...view.status, children: view.status.children.filter((c) => c !== other) } });
+        if (found.state === 'gone') {
+          const rows = { ...view.rows };
+          delete rows[other.athleteId];
+          show({ ...view, rows, status: { ...view.status, children: view.status.children.filter((c) => c !== other) } });
+        }
         else if (rowOf(other.athleteId).phase !== 'saving') {
           cool();
           setRow(other.athleteId, { phase: 'unknown', message: null });

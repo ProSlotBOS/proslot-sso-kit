@@ -2160,3 +2160,44 @@ live('a tab opened later that reads otherwise tells the one already open', async
   await o.session.heard(heard.find((n) => n.includes('look:')));
   assert.deepEqual([o.state('a'), o.row('a').phase], ['not_shared', 'idle']);
 });
+
+live('a first read that another tab has overtaken does not bring back a child who is gone', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  let give;
+  s.hooks.GET = () => new Promise((r) => { const was = s.read(); give = () => r(was); });
+  const tab = await anotherTab();
+  const loading = tab.session.load();
+  await until(() => give);
+  s.hooks.GET = null;
+  delete s.states.a;
+  await o.session.resumed();
+  give(); await loading;
+  assert.deepEqual(tab.view.status.children.map((c) => c.athleteId), ['b']);
+  await until(() => s.sent('GET') === 4);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(tab.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('after a save here, a child found gone in another tab is taken off here too, with nothing left half done', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  await o.session.choose('a', 'share', o.shown('a'));
+  delete s.states.a;
+  const names = [];
+  const real = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = (name, text) => { names.push(name); return real.call(globalThis.localStorage, name, text); };
+  try { const tab = await anotherTab(); await tab.session.load(); } finally { globalThis.localStorage.setItem = real; }
+  let answer;
+  s.hooks.DELETE = () => new Promise((r) => { answer = () => r(json(500, {})); });
+  const stopping = o.session.choose('a', 'stop', o.shown('a'));
+  await until(() => answer);
+  s.hooks.GET = () => json(500, {});
+  await o.session.heard(names.find((n) => n.includes('look:') && n.includes('"a"')));
+  assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.row('a')], [['b'], undefined]);
+  answer(); await stopping;
+  s.hooks.GET = null;
+  assert.equal(o.row('a'), undefined);
+});
