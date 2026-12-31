@@ -1855,3 +1855,40 @@ live('a save answered while no card is there is told by the next one', async () 
   await next.session.load();
   assert.deepEqual(next.changes, [['a', 'shared']]);
 });
+
+live('a save handed to a card that goes before it could read is told by the one after', async () => {
+  const s = server({ a: 'not_shared' });
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  first.session.end();
+  const waiting = [];
+  const give = () => waiting.forEach((g) => g());
+  s.hooks.GET = () => new Promise((r) => { waiting.push(() => r(s.read())); });
+  const second = open({ orgId: `club${club}`, timeoutMs: 1000 });
+  void second.session.load();
+  answer(); await saving;
+  await until(() => waiting.length > 1);
+  second.session.end();
+  s.hooks.GET = null;
+  const third = open({ orgId: `club${club}` });
+  await third.session.load();
+  give();
+  await until(() => third.changes.length === 1);
+  assert.deepEqual([first.changes, second.changes, third.changes], [[], [], [['a', 'shared']]]);
+});
+
+live('"shared already" is not left standing once it cannot be confirmed', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.set('a', 'shared');
+  await o.session.decline('a');
+  assert.match(o.row('a').message, /shared already/);
+  s.hooks.GET = () => json(500, {});
+  await o.session.resumed();
+  assert.deepEqual([o.row('a').phase, o.row('a').message], ['unknown', null]);
+});

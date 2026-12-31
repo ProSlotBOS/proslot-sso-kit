@@ -43,6 +43,8 @@ const button: React.CSSProperties = {
   minHeight: 44, padding: '10px 16px', borderRadius: 8, border: `1px solid ${C.ink}`, background: '#fff', color: C.ink,
   font: 'inherit', fontSize: 14, fontWeight: 600, cursor: 'pointer',
 };
+/** The longest that two clicks of a double click are apart. */
+const TWICE_MS = 1500;
 const IDLE: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
 
 /** What a row says of where things stand. Only what the server confirmed, and nothing about what a club keeps of its own. */
@@ -82,6 +84,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
   latest.current = { getIdToken, onChange };
 
   // Ended as the card leaves the screen, not some time after: nothing of the last account is sent once another is shown.
+  const pressed = useRef<{ x: number; y: number; at: number } | null>(null);
   useCommitEffect(() => {
     const s = createProfileSharingSession({
       apiUrl, orgId, uid: userKey, onView: setView,
@@ -105,6 +108,12 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
   }, [apiUrl, orgId, userKey]);
 
   const { status, rows } = view;
+  /** The second of two clicks in one place: it was meant for the button that was there, whatever is there now. */
+  const again = (e: { detail: number; clientX: number; clientY: number; timeStamp: number }) => {
+    const was = pressed.current;
+    pressed.current = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+    return e.detail > 1 || (e.detail === 1 && !!was && e.timeStamp - was.at < TWICE_MS && Math.hypot(e.clientX - was.x, e.clientY - was.y) < 40);
+  };
   if (!status || status.children.length === 0) return null;
   const { wording } = status;
 
@@ -129,7 +138,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.
           const press = (label: string, act: () => void, aside = false) => (
-            <button key={`${wording.textHash}|${c.revision}|${label}`} type="button" disabled={off} aria-label={`${label}: ${name}`} onClick={(e) => { if (e.detail < 2) act(); }} // the second click of two is for the button that was there
+            <button key={`${wording.textHash}|${c.revision}|${label}`} type="button" disabled={off} aria-label={`${label}: ${name}`} onClick={(e) => { if (!again(e)) act(); }}
               style={{ ...button, ...(aside ? { marginLeft: 'auto' } : {}), opacity: off ? 0.6 : 1, cursor: off ? 'default' : 'pointer' }}>{label}</button>
           );
           const share = () => press(wording.agree, () => { void session.current?.choose(id, 'share', shown); });

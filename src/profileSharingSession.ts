@@ -496,7 +496,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const old = childOf(c.athleteId);
       const sent = stillPending(c, byId.has(c.athleteId) ? begun : null);
       // Changed from elsewhere: what the row said about the state it had is over.
-      rows[c.athleteId] = { ...(old && old.state !== c.state ? ROW : row), ...(row.pending && !sent ? { message: null } : {}), phase: sent || outOfDate(c) ? 'unknown' : 'idle', pending: sent?.choice ?? null };
+      const phase = sent || outOfDate(c) ? 'unknown' as const : 'idle' as const;
+      rows[c.athleteId] = { ...(old && old.state !== c.state ? ROW : row), ...((row.pending && !sent) || (row.phase !== 'unknown' && phase === 'unknown') ? { message: null } : {}), phase, pending: sent?.choice ?? null };
     }
     if (isCooling() && !view.cooling) warm();
     // Seen to change without a press of theirs: what the buttons say may have moved under the pointer.
@@ -668,7 +669,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       for (const c of view.status.children) {
         if (rowOf(c.athleteId).phase === 'saving') continue;
         unsureSince.set(c.athleteId, reads);
-        rows[c.athleteId] = { ...rowOf(c.athleteId), phase: 'unknown' };
+        rows[c.athleteId] = { ...rowOf(c.athleteId), phase: 'unknown', message: null };
       }
       show({ ...view, rows });
     },
@@ -693,7 +694,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         behind = behind || (row.phase === 'unknown' && sentFor(keyOf(c.athleteId)).length === 0) || c.revision < numberOf(keyOf(c.athleteId));
         const phase = pending || outOfDate(c) ? 'unknown' as const : 'idle' as const;
         if (phase === row.phase && pending === row.pending) continue;
-        rows[c.athleteId] = { ...row, phase, pending, ...(row.pending && !pending ? { message: null } : {}) };
+        rows[c.athleteId] = { ...row, phase, pending, ...((row.pending && !pending) || (row.phase !== 'unknown' && phase === 'unknown') ? { message: null } : {}) };
         changed = true;
       }
       if (changed) { cool(); show({ ...view, rows }); }
@@ -711,6 +712,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const taker = async (id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }, elsewhere: boolean) => {
     const whose = family;
     const read = await catchUp();
+    if (over) { // gone as well: for the card in its place, or the next one drawn
+      const next = [...takers].find(([, of]) => of === cardKey);
+      if (next) void next[0](id, choice, answer, elsewhere); else leftOwed.set(keyOf(id), answer.state);
+      return;
+    }
     if (whose !== family) return; // somebody else has signed in: not theirs to be told
     const now = childOf(id);
     const look = now ?? lastLook.get(keyOf(id));
