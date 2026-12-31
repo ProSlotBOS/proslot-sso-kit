@@ -9,7 +9,7 @@ import { ProfileSharingCard, profileSharingText } from '../dist/ProfileSharingCa
 
 // The tab's own storage, as a browser has it.
 const kept = new Map();
-globalThis.localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, String(v)); }, removeItem: (k) => { kept.delete(k); } };
+globalThis.localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, String(v)); }, removeItem: (k) => { kept.delete(k); }, key: (i) => [...kept.keys()][i] ?? null, get length() { return kept.size; } };
 const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
 const tokenFor = (uid) => [b64({ alg: 'none' }), b64({ user_id: uid, sub: uid }), 'x'].join('.');
 const wording = { version: 'v1', textHash: 'h1', final: false, club: 'Club A', title: 'Share with Club A?', body: 'Club A {club}', agree: 'Share', decline: 'Do not share', withdraw: 'Stop' };
@@ -630,4 +630,101 @@ live('a child gone from the list while a look was on its way comes back with but
   assert.equal(o.row('a').phase, 'idle');
   await o.session.decline('a');
   assert.equal(o.row('a').declined, true);
+});
+
+/** A second tab: its own page, the same browser. */
+let tabs = 0;
+async function anotherTab(extra = {}) {
+  tabs += 1;
+  const { createProfileSharingSession: create } = await import(`../dist/profileSharingSession.js?another${tabs}`);
+  const o = { view: { status: null, rows: {} }, changes: [] };
+  o.session = create({ apiUrl: 'https://api.test/', orgId: `club${club}`, uid: 'mum', settleMs: 0, timeoutMs: 1000, getIdToken: async () => tokenFor('mum'), onView: (v) => { o.view = v; }, onChange: (id, state) => o.changes.push([id, state]), ...extra });
+  o.state = (id) => o.view.status.children.find((c) => c.athleteId === id).state;
+  o.row = (id) => o.view.rows[id];
+  o.shown = (id) => ({ ...o.view.status.wording, revision: o.view.status.children.find((c) => c.athleteId === id).revision });
+  return o;
+}
+
+live('an open card hears of another tab\'s choice: not known while it is on its way, then as the server has it', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const tab = await anotherTab();
+  await tab.session.load();
+  let answer;
+  s.hooks.POST = () => new Promise((r) => { answer = () => r(s.apply('a', 'POST')); });
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  await tab.session.heard();
+  assert.deepEqual([tab.row('a').phase, tab.row('a').pending], ['unknown', 'share']);
+  answer(); await sending;
+  await tab.session.heard();
+  assert.deepEqual([tab.state('a'), tab.row('a').phase], ['shared', 'idle']);
+  const reads = s.sent('GET');
+  await tab.session.heard(); await o.session.heard();
+  assert.equal(s.sent('GET'), reads); // nothing new, nothing asked
+});
+
+live('tabs: a refused request stays answered, and neither tab\'s entry is lost to the other', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const tab = await anotherTab();
+  const answers = [];
+  s.hooks.POST = (id) => new Promise((r) => { answers.push([id, r]); });
+  const first = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answers.length === 1);
+  await tab.session.load();
+  const second = tab.session.choose('a', 'share', tab.shown('a'));
+  await until(() => answers.length === 2);
+  const third = o.session.choose('b', 'share', o.shown('b'));
+  await until(() => answers.length === 3);
+  const late = await anotherTab();
+  await late.session.load();
+  assert.deepEqual([late.row('a').pending, late.row('b').pending], ['share', 'share']);
+  answers[0][1](json(403, { error: 'No' })); await first;
+  answers[1][1](json(403, { error: 'No' })); await second;
+  assert.deepEqual([tab.row('a').phase, tab.state('a')], ['idle', 'not_shared']);
+  answers[2][1](s.apply('b', 'POST')); await third;
+});
+
+live('a choice kept from before a reload stays not known past its time, until a read settles it', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ lateMs: 40 });
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  let signedIn = true;
+  const tab = await anotherTab({ getIdToken: async () => (signedIn ? tokenFor('mum') : null) });
+  await tab.session.load();
+  await new Promise((r) => setTimeout(r, 60));
+  signedIn = false;
+  await tab.session.choose('a', 'share', tab.shown('a'));
+  assert.equal(tab.row('a').phase, 'unknown');
+  signedIn = true;
+  await tab.session.check('a');
+  assert.equal(tab.row('a').phase, 'idle');
+});
+
+live('a change is told once, and one already overtaken in another tab is not told', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.hooks.POST = undefined;
+  await o.session.choose('a', 'share', o.shown('a'));
+  assert.deepEqual(o.changes, [['a', 'shared']]);
+  await o.session.choose('a', 'stop', o.shown('a'));
+
+  let answer;
+  s.hooks.POST = () => new Promise((r) => { const res = s.apply('a', 'POST'); answer = () => r(res); });
+  o.session.reopen('a');
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  const tab = await anotherTab();
+  await tab.session.load();
+  await tab.session.choose('a', 'stop', tab.shown('a'));
+  answer(); await sending;
+  assert.deepEqual([o.changes, o.state('a')], [[['a', 'shared'], ['a', 'withdrawn']], 'withdrawn']);
 });

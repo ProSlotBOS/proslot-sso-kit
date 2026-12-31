@@ -170,40 +170,43 @@ const SIGNED_OUT = 'We could not confirm that you are signed in to this account.
  * Ids and numbers only, for as long as a request can still be on its way; this page's own are kept until settled.
  */
 interface Pending { id: string; choice: ProfileSharingChoice; revision: number; until: number }
-interface Known { sent: Pending[]; revision: number; until: number }
-const STORE = 'proslot.profileSharing.v1';
-const inPage = new Map<string, Known>();
+export const PROFILE_SHARING_STORE = 'proslot.profileSharing.v1:';
+/** Each request is an entry of its own, and so is each child's number: two tabs never write over one another's. */
+const sentAt = (key: string) => `${PROFILE_SHARING_STORE}sent:${key}:`;
+const numberAt = (key: string) => `${PROFILE_SHARING_STORE}number:${key}`;
+const DAY_MS = 24 * 60 * 60_000;
+const inPage = new Map<string, string>(); // where the browser keeps nothing for us
 const store = (): Storage | null => { try { return globalThis.localStorage ?? null; } catch { return null; } };
-function kept(): Map<string, Known> {
-  const all = new Map<string, Known>();
-  try {
-    const rows = JSON.parse(store()?.getItem(STORE) || '[]');
-    for (const [key, k] of Array.isArray(rows) ? rows : []) {
-      if (typeof key !== 'string' || !Number.isInteger(k?.revision) || !Array.isArray(k.sent) || !(k.until > Date.now())) continue;
-      const sent = k.sent.filter((p: Pending) => p && typeof p.id === 'string' && (p.choice === 'share' || p.choice === 'stop')
-        && Number.isInteger(p.revision) && p.until > Date.now());
-      all.set(key, { sent, revision: k.revision, until: k.until });
-    }
-  } catch { /* nothing kept that can be read */ }
-  return all;
+function put(name: string, value: object) {
+  const text = JSON.stringify(value);
+  try { const s = store(); if (s) { s.setItem(name, text); inPage.delete(name); return; } } catch { /* full, or not allowed */ }
+  inPage.set(name, text);
 }
-function knownOf(key: string): Known {
-  const here = inPage.get(key);
-  const there = kept().get(key);
-  const sent = new Map([...(there?.sent ?? []), ...(here?.sent ?? [])].map((p) => [p.id, p]));
-  return {
-    sent: [...sent.values()].sort((a, b) => a.until - b.until),
-    revision: Math.max(here?.revision ?? 0, there?.revision ?? 0), until: Math.max(here?.until ?? 0, there?.until ?? 0),
-  };
+function drop(name: string) {
+  inPage.delete(name);
+  try { store()?.removeItem(name); } catch { /* not allowed */ }
 }
-function keep(key: string, known: Known) {
-  inPage.set(key, known);
-  const all = kept();
-  all.set(key, known);
-  try { store()?.setItem(STORE, JSON.stringify([...all])); } catch { /* no storage: kept for the page */ }
+/** The entries under this name. One a day past its time is thrown away: nobody came back to it. */
+function entries(prefix: string): any[] {
+  const names = new Set([...inPage.keys()].filter((n) => n.startsWith(prefix)));
+  const s = store();
+  try { for (let i = 0; s && i < s.length; i += 1) { const n = s.key(i); if (n?.startsWith(prefix)) names.add(n); } } catch { /* not allowed */ }
+  const found: any[] = [];
+  for (const name of names) {
+    let value: any = null;
+    try { value = JSON.parse(inPage.get(name) ?? s?.getItem(name) ?? 'null'); } catch { /* not ours to read */ }
+    if (Number.isInteger(value?.revision) && value.until + DAY_MS > Date.now()) found.push(value); else drop(name);
+  }
+  return found;
 }
+/** One stays after its time is up, until a read made since has settled it. */
+const sentFor = (key: string): Pending[] => entries(sentAt(key))
+  .filter((p) => typeof p.id === 'string' && (p.choice === 'share' || p.choice === 'stop')).sort((a, b) => a.until - b.until);
+const numberOf = (key: string): number => entries(numberAt(key)).reduce((n, k) => Math.max(n, k.until > Date.now() ? k.revision : 0), 0);
 /** When a card's buttons work again after one was pressed or settled, kept for the page so that a card drawn anew keeps to it. */
 const coolUntil = new Map<string, number>();
+/** What was last told of a child, so that a change is told once, however many requests asked for it. */
+const told = new Map<string, string>();
 
 export interface ProfileSharingSessionOptions {
   apiUrl: string;
@@ -253,8 +256,15 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
   /** The server has shown this number for the child: a read with an older one is out of date, in every tab. */
   const noted = (id: string, revision: number) => {
-    const known = knownOf(keyOf(id));
-    if (revision > known.revision) keep(keyOf(id), { ...known, revision, until: Date.now() + lateMs });
+    if (revision > numberOf(keyOf(id))) put(numberAt(keyOf(id)), { revision, until: Date.now() + lateMs });
+  };
+
+  /** Tell the site of a change, once, and only of the last one known of. */
+  const tell = (id: string, state: ProfileSharingState, revision: number) => {
+    const what = `${revision}|${state}`;
+    if (over || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
+    told.set(keyOf(id), what);
+    options.onChange?.(id, state);
   };
 
   /**
@@ -264,16 +274,20 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
    */
   const stillPending = (child: ProfileSharingChild, readAt: number | null): Pending | null => {
     const key = keyOf(child.athleteId);
-    const known = knownOf(key);
-    const open = known.sent.filter((p) => !(child.revision > p.revision || (child.revision === p.revision && DONE[p.choice].includes(child.state))
-      || (readAt !== null && readAt > p.until)));
-    if (open.length === known.sent.length) return open[open.length - 1] ?? null;
-    keep(key, { ...known, sent: open });
-    if (!over && known.sent.some((p) => !open.includes(p) && DONE[p.choice].includes(child.state))) options.onChange?.(child.athleteId, child.state);
-    return open[open.length - 1] ?? null;
+    let last: Pending | null = null;
+    let done = false;
+    for (const p of sentFor(key)) {
+      const settled = child.revision > p.revision || (child.revision === p.revision && DONE[p.choice].includes(child.state))
+        || (readAt !== null && readAt > p.until);
+      if (!settled) { last = p; continue; }
+      drop(sentAt(key) + p.id);
+      done = done || DONE[p.choice].includes(child.state);
+    }
+    if (done) tell(child.athleteId, child.state, child.revision);
+    return last;
   };
 
-  const outOfDate = (child: ProfileSharingChild) => child.revision < knownOf(keyOf(child.athleteId)).revision || unsureSince.has(child.athleteId);
+  const outOfDate = (child: ProfileSharingChild) => child.revision < numberOf(keyOf(child.athleteId)) || unsureSince.has(child.athleteId);
 
   const isCooling = () => (coolUntil.get(cardKey) ?? 0) > Date.now();
   const warm = () => {
@@ -361,27 +375,27 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (!idToken) { settle(id, null, { message: SIGNED_OUT }); return; }
       const key = keyOf(id);
       const mine: Pending = { id: `${Date.now()}-${Math.random()}`, choice, revision: shown.revision, until: Date.now() + lateMs };
-      const before = knownOf(key);
-      keep(key, { ...before, sent: [...before.sent, mine], until: mine.until });
+      put(sentAt(key) + mine.id, mine);
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
-      if (answer.kind !== 'unknown') {
-        const after = knownOf(key);
-        keep(key, { ...after, sent: after.sent.filter((p) => p.id !== mine.id) });
-      }
+      if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
       if (answer.kind === 'saved') noted(id, answer.revision);
       cool();
       if (over) return;
       const old = childOf(id);
       if (answer.kind === 'saved' && old) {
-        const latest = answer.revision >= old.revision; // else somebody has chosen again since, and that is on the screen
-        if (latest) {
+        if (answer.revision >= Math.max(old.revision, numberOf(key))) {
           unsureSince.delete(id);
           knownAt.set(id, ++reads); // over any read that began before this
           show({ ...view, status: { ...view.status!, children: view.status!.children.map((c) => (c.athleteId === id ? { ...c, state: answer.state, revision: answer.revision } : c)) } });
+          settle(id, null, { declined: false, reopened: false, message: null });
+          tell(id, answer.state, answer.revision);
+        } else {
+          // Somebody has chosen again since, here or in another tab: what stands now is the server's to say.
+          const looked = Date.now();
+          const seen = await refresh();
+          settle(id, seen ? looked : null, { declined: false, reopened: false, message: null, ...(seen ? {} : { phase: 'unknown' as const }) });
         }
-        settle(id, null, { declined: false, reopened: false, message: null });
-        if (latest) options.onChange?.(id, answer.state);
         return;
       }
       const readAt = Date.now();
@@ -414,6 +428,26 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (over || row.phase !== 'idle' || isCooling()) return;
       cool();
       setRow(id, { reopened: true, message: null });
+    },
+
+    /** Another tab has sent a choice or seen a later one: what this card shows of that child is not known until it is read again. */
+    async heard() {
+      if (over || !view.status) return;
+      const rows = { ...view.rows };
+      let behind = false;
+      let changed = false;
+      for (const c of view.status.children) {
+        const row = rowOf(c.athleteId);
+        if (row.phase === 'saving') continue; // its own request settles it
+        const pending = stillPending(c, null)?.choice ?? null;
+        behind = behind || c.revision < numberOf(keyOf(c.athleteId));
+        const phase = pending || outOfDate(c) ? 'unknown' as const : 'idle' as const;
+        if (phase === row.phase && pending === row.pending) continue;
+        rows[c.athleteId] = { ...row, phase, pending };
+        changed = true;
+      }
+      if (changed) { cool(); show({ ...view, rows }); }
+      if (behind) await refresh();
     },
 
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */

@@ -21,7 +21,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { createProfileSharingSession } from './profileSharingSession.js';
+import { PROFILE_SHARING_STORE, createProfileSharingSession } from './profileSharingSession.js';
 import type { ProfileSharingChild, ProfileSharingRow, ProfileSharingState, ProfileSharingView } from './profileSharingSession.js';
 
 export interface ProfileSharingCardProps {
@@ -79,7 +79,10 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
     });
     session.current = s;
     void s.load();
-    return () => { s.end(); };
+    // Told only of what other tabs keep, never of this one's own.
+    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(); };
+    window.addEventListener('storage', onStorage);
+    return () => { window.removeEventListener('storage', onStorage); s.end(); };
   }, [apiUrl, orgId, userKey]);
 
   const { status, rows } = view;
