@@ -2418,3 +2418,39 @@ live('an answer that the club does not ask, overtaken by one that it does, is as
   give(json(200, { enabled: false, children: [] })); await first;
   await until(() => !o.view.status && !other.view.status);
 });
+
+live('a child two answers differed about stays off through every answer already on its way', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const gives = [];
+  const both = s.read();
+  s.hooks.GET = () => new Promise((r) => { gives.push(r); });
+  const looking = [];
+  for (let i = 0; i < 4; i += 1) { looking.push(o.session.load()); await until(() => gives.length > i); }
+  s.hooks.GET = () => json(500, {});
+  delete s.states.a;
+  const one = s.read();
+  for (let i = 0; i < 4; i += 1) { gives[i](i === 1 ? one : both); await new Promise((r) => setTimeout(r, 3)); }
+  await Promise.all(looking);
+  assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('an answer lost to a card that goes while it looks into it is looked into by the next', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  let give;
+  s.hooks.GET = () => new Promise((r) => { give = r; });
+  const sharing = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => give);
+  o.session.end();
+  s.hooks.GET = null;
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  s.set('a', 'shared');
+  give(s.read()); await sharing;
+  await until(() => next.changes.length === 1);
+  assert.deepEqual(next.changes, [['a', 'shared']]);
+});

@@ -309,6 +309,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   /** The highest number seen for the child, by any tab, or by this page should the browser have let go of what it kept. */
   /** The children the last answer named, and when it came. */
   let listed: { ids: Set<string>; learned: number } | null = null;
+  const doubtedAt = new Map<string, number>(); // the last read begun when two were seen to differ about a child
   const newestOf = (id: string) => Math.max(numberOf(keyOf(id)), lastLook.get(keyOf(id))?.revision ?? 0);
 
   /** The account a card on this page has found signed in. */
@@ -509,6 +510,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const doubt = (ids: Set<string>) => { for (const id of [...ids, ...byId.keys()]) if (!ids.has(id) || !byId.has(id)) inDoubt.add(id); };
     if (listed && began <= listed.learned) doubt(listed.ids);
     if (JSON.stringify(entries(listAt(cardKey))[0]) !== listBefore) doubt(new Set(listOf(cardKey) ?? byId.keys())); // by another card, or in another tab
+    for (const id of inDoubt) doubtedAt.set(id, reads);
+    // And stays off through every answer to a read begun before the two were seen to differ.
+    for (const id of byId.keys()) if ((doubtedAt.get(id) ?? 0) >= mine) inDoubt.add(id); else if (newest) doubtedAt.delete(id);
     listed = { ids: new Set(byId.keys()), learned: looks };
     const status = newest ? { ...read.status, children: merged.filter((c) => !inDoubt.has(c.athleteId)) }
       : { ...view.status!, children: view.status!.children.filter((c) => !inDoubt.has(c.athleteId)).map((c) => byId.get(c.athleteId) || c) };
@@ -682,7 +686,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         return;
       }
       const ok = await refresh();
-      if (over) return;
+      if (over) { handOn(); return; }
       const now = childOf(id)?.state;
       if (ok && now && DONE[choice].includes(now)) {
         settle(id, seenAt.server, { declined: false, reopened: false, message: null });
