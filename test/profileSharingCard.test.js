@@ -2195,7 +2195,7 @@ live('after a save here, a child found gone in another tab is taken off here too
   const stopping = o.session.choose('a', 'stop', o.shown('a'));
   await until(() => answer);
   s.hooks.GET = () => json(500, {});
-  await o.session.heard(names.find((n) => n.includes('look:') && n.includes('"a"')));
+  await o.session.heard(names.find((n) => n.includes('list:')));
   assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.row('a')], [['b'], undefined]);
   answer(); await stopping;
   s.hooks.GET = null;
@@ -2217,4 +2217,34 @@ live('two late first reads in other tabs, under a later number: neither brings b
   await o.session.resumed();
   for (const [i, give] of gives.entries()) { give(); await loading[i]; await new Promise((r) => setTimeout(r, 15)); }
   assert.deepEqual(tabs2.map((t) => t.view.status.children.map((c) => c.athleteId)), [['b'], ['b']]);
+});
+
+live('two tabs opened together: the later list stands, though neither knew of the child before', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  let give;
+  s.hooks.GET = () => new Promise((r) => { const was = s.read(); give = () => r(was); });
+  const o = open();
+  const loading = o.session.load();
+  await until(() => give);
+  s.hooks.GET = null;
+  delete s.states.a;
+  const tab = await anotherTab();
+  await tab.session.load();
+  give(); await loading;
+  assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('a save answered after another tab saw the child gone is not shown or told', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const sharing = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  delete s.states.a;
+  const tab = await anotherTab();
+  await tab.session.load();
+  answer(); await sharing;
+  assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.changes], [['b'], []]);
 });
