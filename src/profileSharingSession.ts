@@ -136,7 +136,7 @@ export async function chooseProfileSharing(
 export function uidOfToken(idToken: string): string | null {
   try {
     const part = idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    const { user_id: userId, sub } = JSON.parse(atob(part + '='.repeat((4 - (part.length % 4)) % 4)));
+    const { user_id: userId, sub } = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part + '='.repeat((4 - (part.length % 4)) % 4)), (c) => c.charCodeAt(0))));
     return userId || sub || null;
   } catch {
     return null;

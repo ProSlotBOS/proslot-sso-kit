@@ -2293,3 +2293,12 @@ live('a save answered to a card that is gone is not told by the next, once anoth
   await new Promise((r) => setTimeout(r, 15));
   assert.deepEqual([o.changes, next.changes], [[], []]);
 });
+
+live('an account whose id is not plain letters is known by its own id', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ uid: 'José' });
+  o.uid = 'José';
+  await o.session.load();
+  assert.equal(o.state('a'), 'not_shared');
+  assert.equal(s.sent('GET'), 1);
+});
