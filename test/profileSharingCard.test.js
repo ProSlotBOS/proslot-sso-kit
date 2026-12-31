@@ -847,3 +847,41 @@ live('the card that sent a share tells the site when it lands late and another t
   await o.session.heard();
   assert.deepEqual([o.state('a'), o.changes], ['shared', [['a', 'shared']]]);
 });
+
+live('an unanswered share counts though the browser no longer keeps it, and by whichever way the address is written', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => { kept.clear(); throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  assert.deepEqual([o.row('a').phase, o.row('a').pending], ['unknown', 'share']);
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  const tab = await anotherTab({ apiUrl: 'https://api.test' });
+  await tab.session.load();
+  assert.deepEqual([tab.row('a').phase, tab.row('a').pending], ['unknown', 'share']);
+});
+
+live('a page looked at again shows what has changed since, however long ago', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.set('a', 'shared');
+  await o.session.resumed();
+  assert.deepEqual([o.state('a'), o.row('a').phase], ['shared', 'idle']);
+});
+
+live('a refused repeat leaves the first request the card\'s to tell of', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.hooks.POST = () => json(429, { error: 'Too many.' });
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.apply('a', 'POST');
+  const tab = await anotherTab();
+  await tab.session.load();
+  await o.session.heard();
+  assert.deepEqual(o.changes, [['a', 'shared']]);
+});

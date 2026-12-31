@@ -49,7 +49,7 @@ const SETTLE_MS = 700;
 const LATE_MS = 10 * 60_000;
 
 const urlOf = (apiUrl: string, athleteId?: string) =>
-  `${apiUrl.replace(/\/$/, '')}/api/profile-sharing${athleteId ? `/${encodeURIComponent(athleteId)}` : ''}`;
+  `${apiUrl.replace(/\/+$/, '')}/api/profile-sharing${athleteId ? `/${encodeURIComponent(athleteId)}` : ''}`;
 const headersOf = (idToken: string, orgId: string) => ({ Authorization: `Bearer ${idToken}`, 'X-Organization-ID': orgId });
 
 /** fetch and its body, given up on after `timeoutMs`. Rejects when it is, and when the connection fails. */
@@ -226,7 +226,8 @@ export interface ProfileSharingSessionOptions {
 }
 
 export function createProfileSharingSession(options: ProfileSharingSessionOptions) {
-  const { apiUrl, orgId, uid, timeoutMs = TIMEOUT_MS, settleMs = SETTLE_MS, lateMs = LATE_MS } = options;
+  const apiUrl = options.apiUrl.replace(/\/+$/, ''); // one address, one set of kept entries
+  const { orgId, uid, timeoutMs = TIMEOUT_MS, settleMs = SETTLE_MS, lateMs = LATE_MS } = options;
   let over = false;
   let view = NOTHING;
   // Reads are numbered as they begin. What is known of a child is replaced by a later choice, or by a later look at the same one.
@@ -236,7 +237,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   // Rows that could not be looked into, and the last read begun by then: only one begun later settles them.
   const unsureSince = new Map<string, number>();
   // What this card sent and has not seen the end of, whoever else has: the site is told by the card that asked.
-  const asked = new Map<string, Pending>();
+  const asked = new Map<string, Pending[]>();
 
   const show = (next: ProfileSharingView) => { if (over) return; view = next; options.onView(view); };
   const rowOf = (id: string) => view.rows[id] || ROW;
@@ -284,10 +285,14 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     let done = false;
     const isSettled = (p: Pending) => child.revision > p.revision || (child.revision === p.revision && DONE[p.choice].includes(child.state))
       || (readAt !== null && readAt > p.until);
-    const mine = asked.get(child.athleteId);
-    if (mine && isSettled(mine)) { asked.delete(child.athleteId); done = DONE[mine.choice].includes(child.state); }
+    // This card's own count whether or not the browser still keeps them.
+    const mine = asked.get(child.athleteId) ?? [];
+    const open = mine.filter((p) => !isSettled(p));
+    done = mine.some((p) => !open.includes(p) && DONE[p.choice].includes(child.state));
+    asked.set(child.athleteId, open);
+    last = open[open.length - 1] ?? null;
     for (const p of sentFor(key)) {
-      if (!isSettled(p)) { last = p; continue; }
+      if (!isSettled(p)) { if (!last || p.until >= last.until) last = p; continue; }
       drop(sentAt(key) + p.id);
       done = done || DONE[p.choice].includes(child.state);
     }
@@ -353,6 +358,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       rows[c.athleteId] = { ...(old && old.state !== c.state ? ROW : row), phase: sent || outOfDate(c) ? 'unknown' : 'idle', pending: sent?.choice ?? null };
     }
     if (isCooling() && !view.cooling) warm();
+    // Seen to change without a press of theirs: what the buttons say may have moved under the pointer.
+    if (view.status && status.children.some((c) => childOf(c.athleteId)?.state !== c.state)) cool();
     show({ status, rows, cooling: isCooling() });
     return Boolean(view.status);
   };
@@ -411,11 +418,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       }
       mine.until = Date.now() + lateMs;
       put(sentAt(key) + mine.id, mine);
-      asked.set(id, mine);
+      asked.set(id, [...(asked.get(id) ?? []), mine]);
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
       if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
-      if (answer.kind === 'refused' && asked.get(id) === mine) asked.delete(id);
+      if (answer.kind === 'refused') asked.set(id, (asked.get(id) ?? []).filter((p) => p !== mine));
       if (answer.kind === 'saved') noted(id, answer.revision);
       cool();
       if (over) return;
@@ -471,6 +478,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       setRow(id, { reopened: true, message: null });
     },
 
+    /** The page is looked at again, after any time asleep or behind another: read it again. */
+    async resumed() { if (!over && view.status) await catchUp(); },
+
     /** Another tab has sent a choice or seen a later one: what this card shows of that child is not known until it is read again. */
     async heard() {
       if (over || !view.status) return;
@@ -483,7 +493,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         const pending = stillPending(c, null)?.choice ?? null;
         // Its entry gone does not make a row known: only a read does.
         if (row.phase === 'unknown' && !pending && !unsureSince.has(c.athleteId)) unsureSince.set(c.athleteId, reads);
-        behind = behind || (!pending && row.phase === 'unknown') || c.revision < numberOf(keyOf(c.athleteId));
+        behind = behind || (row.phase === 'unknown' && sentFor(keyOf(c.athleteId)).length === 0) || c.revision < numberOf(keyOf(c.athleteId));
         const phase = pending || outOfDate(c) ? 'unknown' as const : 'idle' as const;
         if (phase === row.phase && pending === row.pending) continue;
         rows[c.athleteId] = { ...row, phase, pending };

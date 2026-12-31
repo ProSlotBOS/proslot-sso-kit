@@ -84,8 +84,16 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
     void s.load();
     // Told only of what other tabs keep, never of this one's own.
     const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(); };
+    const onLook = () => { if (document.visibilityState === 'visible') void s.resumed(); };
     window.addEventListener('storage', onStorage);
-    return () => { window.removeEventListener('storage', onStorage); s.end(); };
+    window.addEventListener('pageshow', onLook);
+    document.addEventListener('visibilitychange', onLook);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', onLook);
+      document.removeEventListener('visibilitychange', onLook);
+      s.end();
+    };
   }, [apiUrl, orgId, userKey]);
 
   const { status, rows } = view;
