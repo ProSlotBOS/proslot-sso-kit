@@ -161,6 +161,7 @@ export interface ProfileSharingView {
 
 const ROW: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
 const NOTHING: ProfileSharingView = { status: null, rows: {}, cooling: false };
+const NOT_KEPT = 'Your browser is not letting this site save what it needs to share safely. Allow storage for this site, or use another browser.';
 const SIGNED_OUT = 'We could not confirm that you are signed in to this account. Sign in again to continue.';
 
 /**
@@ -177,10 +178,12 @@ const numberAt = (key: string) => `${PROFILE_SHARING_STORE}number:${key}`;
 const DAY_MS = 24 * 60 * 60_000;
 const inPage = new Map<string, string>(); // where the browser keeps nothing for us
 const store = (): Storage | null => { try { return globalThis.localStorage ?? null; } catch { return null; } };
-function put(name: string, value: object) {
+/** False when only this page has it: no other tab, nor this one reloaded, will know. */
+function put(name: string, value: object): boolean {
   const text = JSON.stringify(value);
-  try { const s = store(); if (s) { s.setItem(name, text); inPage.delete(name); return; } } catch { /* full, or not allowed */ }
+  try { const s = store(); if (s) { s.setItem(name, text); inPage.delete(name); return true; } } catch { /* full, or not allowed */ }
   inPage.set(name, text);
+  return false;
 }
 function drop(name: string) {
   inPage.delete(name);
@@ -287,7 +290,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     return last;
   };
 
-  const outOfDate = (child: ProfileSharingChild) => child.revision < numberOf(keyOf(child.athleteId)) || unsureSince.has(child.athleteId);
+  /** Once a later number has been seen, the child is not known until a read begun after that, however long it takes. */
+  const outOfDate = (child: ProfileSharingChild) => {
+    if (child.revision < numberOf(keyOf(child.athleteId))) unsureSince.set(child.athleteId, reads);
+    return unsureSince.has(child.athleteId);
+  };
 
   const isCooling = () => (coolUntil.get(cardKey) ?? 0) > Date.now();
   const warm = () => {
@@ -345,6 +352,15 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     return Boolean(view.status);
   };
 
+  /** One read for however many changes other tabs report at once, and one more if another came while it was on its way. */
+  let catching = false;
+  let again = false;
+  const catchUp = async () => {
+    if (catching) { again = true; return; }
+    catching = true;
+    try { do { again = false; await refresh(); } while (again && !over); } finally { catching = false; }
+  };
+
   const begin = (id: string) => {
     const row = rowOf(id);
     if (over || !childOf(id) || row.phase === 'saving' || isCooling()) return false;
@@ -370,12 +386,17 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     async choose(id: string, choice: ProfileSharingChoice, shown: ProfileSharingShown): Promise<void> {
       const { phase, pending } = rowOf(id);
       if ((phase === 'unknown' && pending !== choice) || !begin(id)) return;
-      const idToken = await token();
-      if (over) return;
-      if (!idToken) { settle(id, null, { message: SIGNED_OUT }); return; }
       const key = keyOf(id);
       const mine: Pending = { id: `${Date.now()}-${Math.random()}`, choice, revision: shown.revision, until: Date.now() + lateMs };
-      put(sentAt(key) + mine.id, mine);
+      // Kept before anything is waited for, so that no other tab confirms "Do not share" meanwhile. A share nobody else would know
+      // of is not sent; a stop always is.
+      const known = put(sentAt(key) + mine.id, mine);
+      const idToken = known || choice === 'stop' ? await token() : null;
+      if (over || !idToken) {
+        drop(sentAt(key) + mine.id);
+        settle(id, null, { message: known || choice === 'stop' ? SIGNED_OUT : NOT_KEPT });
+        return;
+      }
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
       if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
@@ -401,7 +422,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const readAt = Date.now();
       const ok = await refresh();
       const now = childOf(id)?.state;
-      if (ok && now && DONE[choice].includes(now)) { settle(id, readAt, { declined: false, reopened: false, message: null }); return; }
+      if (ok && now && DONE[choice].includes(now)) {
+        settle(id, readAt, { declined: false, reopened: false, message: null });
+        tell(id, now, childOf(id)!.revision); // another tab may have settled the request, and told only its own page
+        return;
+      }
       settle(id, ok ? readAt : null, { message: answer.kind === 'refused' ? answer.message : null, ...(ok ? {} : { phase: 'unknown' as const }) });
     },
 
@@ -447,7 +472,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         changed = true;
       }
       if (changed) { cool(); show({ ...view, rows }); }
-      if (behind) await refresh();
+      if (behind) await catchUp();
     },
 
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */
