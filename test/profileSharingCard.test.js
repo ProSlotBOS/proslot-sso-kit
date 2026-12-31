@@ -1941,3 +1941,41 @@ live('what was still to be told is kept for the parent while somebody else is si
   await o.session.resumed();
   assert.deepEqual([o.state('a'), o.changes], ['shared', [['a', 'shared']]]);
 });
+
+live('of two answers that come after their cards are gone, the later choice is the one told', async () => {
+  const s = server({ a: 'not_shared' });
+  const hold = (method) => { const kept = {}; s.hooks[method] = (id) => new Promise((r) => { const done = s.apply(id, method); kept.answer = () => r(done); }); return kept; };
+  const share = hold('POST');
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  const sharing = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => share.answer);
+  first.session.end();
+  const second = open({ orgId: `club${club}`, timeoutMs: 1000 });
+  await second.session.load();
+  await second.session.resumed();
+  const stop = hold('DELETE');
+  const stopping = second.session.choose('a', 'stop', second.shown('a'));
+  await until(() => stop.answer);
+  second.session.end();
+  stop.answer(); await stopping;
+  share.answer(); await sharing;
+  const third = open({ orgId: `club${club}` });
+  await third.session.load();
+  assert.deepEqual([third.state('a'), third.changes], ['withdrawn', [['a', 'withdrawn']]]);
+});
+
+live('a share that waited too long and was made from another tab meanwhile is not asked for again', async () => {
+  const s = server({ a: 'not_shared' });
+  let hold = false;
+  let give;
+  const o = open({ lateMs: 20, timeoutMs: 1000, getIdToken: () => (hold ? new Promise((r) => { hold = false; give = () => r(tokenFor('mum')); }) : Promise.resolve(tokenFor('mum'))) });
+  await o.session.load();
+  hold = true;
+  const sharing = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => give);
+  s.set('a', 'shared');
+  await new Promise((r) => setTimeout(r, 60));
+  give(); await sharing;
+  assert.deepEqual([s.sent('POST'), o.state('a'), o.row('a').message], [0, 'shared', null]);
+});

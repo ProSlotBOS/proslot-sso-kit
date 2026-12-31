@@ -245,7 +245,10 @@ const lastLook = new Map<string, { state: ProfileSharingState; revision: number;
 /** Every read and saved choice on this page, numbered as it begins: a read begun before another ended says nothing of which is newer. */
 let looks = 0;
 /** What a card that is gone was still to tell its site, once a read had settled it: for the next card there. */
-const leftOwed = new Map<string, ProfileSharingState>();
+const leftOwed = new Map<string, Owed>();
+type Owed = { state: ProfileSharingState; revision: number };
+/** The later of two answers is the one to be told, whichever came last. */
+const leave = (key: string, owing: Owed) => { if (owing.revision >= (leftOwed.get(key)?.revision ?? 0)) leftOwed.set(key, owing); };
 /** What was last told of a child, so that a change is told once, however many requests asked for it. */
 const told = new Map<string, string>();
 
@@ -286,7 +289,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const letGo = (id: string, gone: (h: Held) => boolean) => held.set(keyOf(id), (held.get(keyOf(id)) ?? []).filter((h) => !gone(h)));
 
   /** What the site is to be told of a child once a read has settled what stands. */
-  const owed = new Map<string, ProfileSharingState>();
+  const owed = new Map<string, Owed>();
   /** Up by one whenever the site turns out to have signed in someone else: no read begun before that is shown. */
   let family = 0;
   let cleared = false; // nothing is shown because it could not be told who is signed in
@@ -313,7 +316,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     cleared = !whose;
     family += 1;
     lastRead = 0;
-    for (const [id, state] of owed) leftOwed.set(keyOf(id), state); // told when this account is back
+    for (const [id, owing] of owed) leave(keyOf(id), owing); // told when this account is back
     owed.clear();
     show(NOTHING);
   };
@@ -384,7 +387,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   };
   /** Tell the site of a change, once, and only of the last one known of. */
   const tell = (id: string, state: ProfileSharingState, revision: number) => {
-    if (!over && unsureSince.has(id)) { owed.set(id, state); return; } // two answers disagree: said when one has settled it
+    if (!over && unsureSince.has(id)) { owed.set(id, { state, revision }); return; } // two answers disagree: said when one has settled it
     owed.delete(id);
     const what = `${revision}|${state}`;
     if (over || atScreen.uid !== uid || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
@@ -492,11 +495,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (byId.has(c.athleteId)) noted(c.athleteId, c.revision, sentFor(keyOf(c.athleteId)).filter((p) => p.revision < c.revision).map((p) => sentAt(keyOf(c.athleteId)) + p.id));
       if (byId.has(c.athleteId) && mine > (unsureSince.get(c.athleteId) ?? Infinity)) { unsureSince.delete(c.athleteId); split.delete(c.athleteId); }
       const left = leftOwed.get(keyOf(c.athleteId));
-      if (left && !owed.has(c.athleteId)) owed.set(c.athleteId, left);
+      if (left && left.revision > (owed.get(c.athleteId)?.revision ?? -1)) owed.set(c.athleteId, left);
       leftOwed.delete(keyOf(c.athleteId));
       const due = unsureSince.has(c.athleteId) ? undefined : owed.get(c.athleteId);
       owed.delete(due ? c.athleteId : '');
-      if (due && Object.values(DONE).some((states) => states.includes(due) && states.includes(c.state))) tell(c.athleteId, c.state, c.revision);
+      if (due && Object.values(DONE).some((states) => states.includes(due.state) && states.includes(c.state))) tell(c.athleteId, c.state, c.revision);
       if (row.phase === 'saving') { rows[c.athleteId] = row; continue; } // its own request settles it
       const old = childOf(c.athleteId);
       const sent = stillPending(c, byId.has(c.athleteId) ? begun : null);
@@ -575,7 +578,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         letGo(id, (h) => h.p.id === mine.id);
         heardHere(sentAt(key) + mine.id);
         const seen = await refresh();
-        settle(id, null, { message: TOO_LATE, ...(seen ? {} : { phase: 'unknown' as const }) });
+        const now = childOf(id)?.state;
+        // Done already, from another tab: nothing to choose again.
+        const done = seen && !!now && DONE[choice].includes(now);
+        settle(id, null, { message: done ? null : TOO_LATE, ...(seen ? {} : { phase: 'unknown' as const }) });
         return;
       }
       mine.until = serverNow() + timeoutMs + lateMs;
@@ -596,11 +602,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const handOn = () => {
         if (answer.kind !== 'saved') return;
         const next = [...takers].find(([, of]) => of === cardKey);
-        if (next) void next[0](id, choice, answer, readElsewhere); else leftOwed.set(key, answer.state); // or for the one drawn later
+        if (next) void next[0](id, choice, answer, readElsewhere); else leave(key, answer); // or for the one drawn later
       };
       if (over) { handOn(); return; }
       if (whose !== family) { // nobody is signed in now, or somebody else: it is for this account's next read to show and to tell
-        if (answer.kind === 'saved') leftOwed.set(key, answer.state);
+        if (answer.kind === 'saved') leave(key, answer);
         settle(id, null, { phase: 'unknown' });
         return;
       }
@@ -624,7 +630,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
           if (over) { handOn(); return; }
           const now = childOf(id);
           if (seen && now && DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
-          if (!seen) owed.set(id, answer.state); // said once a read has settled it
+          if (!seen) owed.set(id, answer); // said once a read has settled it
           settle(id, seen ? seenAt.server : null, { declined: false, reopened: false, message: null, ...(seen ? {} : { phase: 'unknown' as const }) });
         }
         return;
@@ -710,7 +716,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */
     end() {
       over = true;
-      for (const [id, state] of owed) leftOwed.set(keyOf(id), state);
+      for (const [id, owing] of owed) leave(keyOf(id), owing);
       owed.clear();
       onThisPage.delete(hear); tellers.delete(teller); takers.delete(taker); accountSeen.delete(accountIs);
     },
@@ -720,14 +726,14 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const read = await catchUp();
     if (over) { // gone as well: for the card in its place, or the next one drawn
       const next = [...takers].find(([, of]) => of === cardKey);
-      if (next) void next[0](id, choice, answer, elsewhere); else leftOwed.set(keyOf(id), answer.state);
+      if (next) void next[0](id, choice, answer, elsewhere); else leave(keyOf(id), answer);
       return;
     }
-    if (whose !== family) { leftOwed.set(keyOf(id), answer.state); return; } // signed out, or somebody else: told when this parent is back
+    if (whose !== family) { leave(keyOf(id), answer); return; } // signed out, or somebody else: told when this parent is back
     const now = childOf(id);
     const look = now ?? lastLook.get(keyOf(id));
     const disputed = elsewhere || !!look && look.revision === answer.revision && look.state !== answer.state;
-    if (!read || !now) { if (disputed) owed.set(id, answer.state); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
+    if (!read || !now) { if (disputed) owed.set(id, answer); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
   };
   const hear = (entry: string) => { void session.heard(entry); };
   onThisPage.set(hear, cardKey);
