@@ -49,7 +49,7 @@ const TEXTS = ['version', 'textHash', 'club', 'title', 'body', 'agree', 'decline
 const TIMEOUT_MS = 20_000;
 /** A second click of a double click lands on whatever button took the first one's place, which is off for this long. */
 const SETTLE_MS = 700;
-/** How long a request that was cut off may still be carried out: the longest the API works on one. */
+/** How long until a share with no answer is over. The server is told to begin none after half of it (`before`). */
 const LATE_MS = 10 * 60_000;
 
 const urlOf = (apiUrl: string, athleteId?: string) =>
@@ -111,13 +111,13 @@ export type ProfileSharingShown = Pick<ProfileSharingWording, 'version' | 'textH
 /** Share one child's profile, or stop sharing it, on what is on the screen. Never throws. */
 export async function chooseProfileSharing(
   apiUrl: string, idToken: string, orgId: string, athleteId: string, choice: ProfileSharingChoice,
-  shown: ProfileSharingShown, timeoutMs = TIMEOUT_MS,
+  shown: ProfileSharingShown, timeoutMs = TIMEOUT_MS, before: number | null = null,
 ): Promise<ProfileSharingAnswer> {
   try {
     const res = await ask(urlOf(apiUrl, athleteId), {
       method: choice === 'share' ? 'POST' : 'DELETE',
       headers: { ...headersOf(idToken, orgId), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ wordingVersion: shown.version, textHash: shown.textHash, revision: shown.revision }),
+      body: JSON.stringify({ wordingVersion: shown.version, textHash: shown.textHash, revision: shown.revision, ...(before === null ? {} : { before }) }),
     }, timeoutMs);
     if (res.ok) return res.body && DONE[choice].includes(res.body.state) && Number.isInteger(res.body.revision)
       ? { kind: 'saved', state: res.body.state, revision: res.body.revision } : { kind: 'unknown' };
@@ -216,6 +216,11 @@ const numberOf = (key: string): number => entries(numberAt(key)).reduce((n, k) =
 type Held = { p: Pending; own: boolean };
 /** When a card's buttons work again after one was pressed or settled, kept for the page so that a card drawn anew keeps to it. */
 const coolUntil = new Map<string, number>();
+/**
+ * Every choice a card on this page has sent, or seen another tab send, and none has seen the end of, by child: they count
+ * whether or not the browser still keeps them, and for a card drawn anew.
+ */
+const held = new Map<string, Held[]>();
 /** The cards on this page, by how each is told of an entry another has written or taken away. */
 const onThisPage = new Map<(entry: string) => void, string>();
 /** What was last told of a child, so that a change is told once, however many requests asked for it. */
@@ -248,12 +253,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const knownAt = new Map<string, number>();
   // Rows that could not be looked into, and the last read begun by then: only one begun later settles them.
   const unsureSince = new Map<string, number>();
-  // Every choice this card has sent, or seen another tab send, and not seen the end of: they count whether or not the browser still
-  // keeps them.
-  const held = new Map<string, Held[]>();
   const hold = (id: string, p: Pending, own: boolean) =>
-    held.set(id, [...(held.get(id) ?? []).filter((h) => h.p.id !== p.id), { p, own }]);
-  const letGo = (id: string, gone: (h: Held) => boolean) => held.set(id, (held.get(id) ?? []).filter((h) => !gone(h)));
+    held.set(keyOf(id), [...(held.get(keyOf(id)) ?? []).filter((h) => h.p.id !== p.id), { p, own }]);
+  const letGo = (id: string, gone: (h: Held) => boolean) => held.set(keyOf(id), (held.get(keyOf(id)) ?? []).filter((h) => !gone(h)));
 
   const show = (next: ProfileSharingView) => { if (over) return; view = next; options.onView(view); };
   const rowOf = (id: string) => view.rows[id] || ROW;
@@ -279,7 +281,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
   /** The server has shown this number for the child: a read with an older one is out of date, in every tab. */
   const noted = (id: string, revision: number) => {
-    if (revision > numberOf(keyOf(id))) put(numberAt(keyOf(id)), { revision, until: Date.now() + lateMs });
+    if (revision <= numberOf(keyOf(id))) return;
+    put(numberAt(keyOf(id)), { revision, until: Date.now() + lateMs });
+    heardHere(numberAt(keyOf(id)));
   };
 
   /** Tell the site of a change, once, and only of the last one known of. */
@@ -300,16 +304,17 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     let last: Pending | null = null;
     let done = false;
     for (const p of sentFor(key)) {
-      const known = held.get(child.athleteId)?.find((h) => h.p.id === p.id);
+      const known = held.get(key)?.find((h) => h.p.id === p.id);
       if (!known || p.until > known.p.until) hold(child.athleteId, p, known?.own ?? false); // it gets longer as it is sent
     }
-    for (const h of held.get(child.athleteId) ?? []) {
+    for (const h of held.get(key) ?? []) {
       const { p } = h;
       const settled = child.revision > p.revision || (child.revision === p.revision && DONE[p.choice].includes(child.state))
         || (readAt !== null && readAt > p.until);
       if (!settled) { if (!last || p.until >= last.until) last = p; continue; }
       letGo(child.athleteId, (x) => x === h);
       drop(sentAt(key) + p.id);
+      heardHere(sentAt(key) + p.id);
       done = done || DONE[p.choice].includes(child.state);
     }
     if (done) tell(child.athleteId, child.state, child.revision);
@@ -432,6 +437,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const idToken = known || choice === 'stop' ? await token() : null;
       if (over || !idToken) {
         drop(sentAt(key) + mine.id);
+        letGo(id, (h) => h.p.id === mine.id);
         heardHere(sentAt(key) + mine.id);
         settle(id, null, { message: known || choice === 'stop' ? SIGNED_OUT : NOT_KEPT });
         return;
@@ -439,6 +445,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       // The wait may have been long (a page asleep). Past its time, or settled by another tab meanwhile, it is not sent.
       if (serverNow() > mine.until || !sentFor(key).some((p) => p.id === mine.id)) {
         drop(sentAt(key) + mine.id);
+        letGo(id, (h) => h.p.id === mine.id);
         heardHere(sentAt(key) + mine.id);
         const seen = await refresh();
         settle(id, null, { message: TOO_LATE, ...(seen ? {} : { phase: 'unknown' as const }) });
@@ -448,10 +455,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       put(sentAt(key) + mine.id, mine);
       hold(id, mine, true);
       heardHere(sentAt(key) + mine.id);
-      const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs);
+      const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs, choice === 'share' ? Math.floor(mine.until - lateMs / 2) : null);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
       if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
-      if (answer.kind === 'refused') letGo(id, (h) => h.p.id === mine.id);
+      if (answer.kind !== 'unknown') letGo(id, (h) => h.p.id === mine.id);
       if (answer.kind === 'saved') noted(id, answer.revision);
       if (answer.kind !== 'unknown') heardHere(sentAt(key) + mine.id);
       cool();
@@ -522,7 +529,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     async heard(entry?: string | null) {
       if (over || !view.status) return;
       // An entry another tab took away is one it saw the end of. All of them gone at once (null) says nothing of how they ended.
-      for (const id of entry === null ? [] : held.keys()) {
+      for (const id of entry === null ? [] : view.status.children.map((c) => c.athleteId)) {
         const still = new Set(sentFor(keyOf(id)).map((p) => p.id));
         letGo(id, (h) => !h.own && !still.has(h.p.id) && (entry === undefined || entry === sentAt(keyOf(id)) + h.p.id));
       }

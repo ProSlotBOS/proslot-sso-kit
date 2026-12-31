@@ -294,7 +294,8 @@ live('what is sent is the wording the button was drawn with, whatever has been r
   s.wording = { ...wording, version: 'v2', textHash: 'h2' };
   await o.session.decline('a');
   await o.session.choose('a', 'share', { ...wording, revision: 0 });
-  assert.deepEqual(JSON.parse(s.calls.find((c) => c.method === 'POST').init.body), { wordingVersion: 'v1', textHash: 'h1', revision: 0 });
+  const { before, ...sent } = JSON.parse(s.calls.find((c) => c.method === 'POST').init.body);
+  assert.deepEqual([sent, typeof before], [{ wordingVersion: 'v1', textHash: 'h1', revision: 0 }, 'number']);
 });
 
 live('a sign-in that never answers is given up on, and a token that comes late sends nothing', async () => {
@@ -980,4 +981,24 @@ live('two readings asked for at once both hear that it failed', async () => {
   s.hooks.GET = () => json(500, {});
   await Promise.all([o.session.resumed(), o.session.resumed()]);
   assert.deepEqual([o.row('a').phase, o.row('b').phase], ['unknown', 'unknown']);
+});
+
+live('a card drawn anew counts an unanswered share though the browser no longer keeps it, and hears when another card settles it', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  const sent = JSON.parse(s.calls.find((c) => c.method === 'POST').init.body);
+  assert.ok(sent.before > realNow() && sent.before < realNow() + 10 * 60_000); // the server begins none after it
+  kept.clear();
+  o.session.end();
+  const next = open({ orgId: `club${club}` });
+  const beside = open({ orgId: `club${club}` });
+  await next.session.load();
+  await beside.session.load();
+  assert.deepEqual([next.row('a').phase, next.row('a').pending], ['unknown', 'share']);
+  s.apply('a', 'POST');
+  await next.session.check('a');
+  await until(() => beside.state('a') === 'shared' && beside.row('a').phase === 'idle');
 });

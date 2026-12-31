@@ -67,6 +67,11 @@ export function ProfileSharingCard(props: ProfileSharingCardProps) {
 
 const useCommitEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect; // a layout effect warns in a prerender
 
+const spaced = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim();
+/** How a child is named on the card: by their birthday too where two have one name. */
+const nameOf = (c: ProfileSharingChild) => (spaced([c.firstName, c.lastName].filter(Boolean).join(' ')) || 'Your child')
+  + (c.born ? `, born ${c.born}` : c.born === null ? ', no birthday on file' : '');
+
 function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: ProfileSharingCardProps & { userKey: string }) {
   const [view, setView] = useState<ProfileSharingView>({ status: null, rows: {}, cooling: false });
   const session = useRef<ReturnType<typeof createProfileSharingSession> | null>(null);
@@ -114,7 +119,9 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
         {status.children.map((c) => {
           const row = rows[c.athleteId] || IDLE;
           const id = c.athleteId;
-          const name = ([c.firstName, c.lastName].filter(Boolean).join(' ') || 'Your child') + (c.born ? `, born ${c.born}` : c.born === null ? ', no birthday on file' : '');
+          const name = nameOf(c);
+          // Two rows a parent could not tell apart: neither is shared by a guess.
+          const alike = status.children.some((o) => o !== c && nameOf(o).toLowerCase() === name.toLowerCase());
           const off = row.phase === 'saving' || view.cooling;
           const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.
@@ -134,6 +141,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
             if (c.state === 'shared') return [stop()];
             if ((c.state === 'withdrawn' || row.declined) && !row.reopened) return [press('Change your choice', () => session.current?.reopen(id))];
             // Asked again, "Do not share" comes first: it takes the place of the button just pressed.
+            if (alike) return [];
             return row.reopened ? [decline(), share()] : [share(), decline()];
           };
           const choices = buttons();
@@ -141,6 +149,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
             <li key={id} style={{ borderTop: `1px solid ${C.line}`, padding: '16px 0' }}>
               <div data-tracer-mask style={{ fontSize: 15, fontWeight: 600 }}>{name}</div>
               <p role="status" style={{ margin: '4px 0 0', fontSize: 14, color: C.soft }}>{profileSharingText(c, row, wording.club)}</p>
+              {alike && choices.length === 0 && <p style={{ margin: '8px 0 0', fontSize: 14, color: C.soft }}>Another of your profiles has the same name and birthday. Ask {wording.club} which is which before you share one.</p>}
               {row.message && <p role="alert" style={{ margin: '8px 0 0', fontSize: 14, color: C.bad }}>{row.message}</p>}
               {choices.length > 0 && <div data-tracer-mask style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>{choices}</div>}
             </li>
