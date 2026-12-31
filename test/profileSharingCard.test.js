@@ -2128,3 +2128,35 @@ live('another card on the page tells of a save the first could not confirm', asy
   await second.session.load();
   assert.deepEqual(second.changes, [['a', 'shared']]);
 });
+
+live('a child who is no longer theirs is taken off every card, and off one in another tab', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const one = open();
+  const two = open({ orgId: `club${club}`, timeoutMs: 1000 });
+  await one.session.load();
+  await two.session.load();
+  delete s.states.a;
+  let reads = 0;
+  s.hooks.GET = () => { reads += 1; return reads === 1 ? s.read() : json(500, {}); };
+  await one.session.resumed();
+  await until(() => reads > 1);
+  assert.deepEqual(two.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('a tab opened later that reads otherwise tells the one already open', async () => {
+  const s = server({ a: 'shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  s.states.a = 'not_shared';
+  const heard = [];
+  const set = globalThis.localStorage.setItem.bind(globalThis.localStorage);
+  const real = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = (name, text) => { heard.push(name); return set(name, text); };
+  try {
+    const tab = await anotherTab();
+    await tab.session.load();
+  } finally { globalThis.localStorage.setItem = real; }
+  assert.equal(heard.filter((n) => n.includes('look:')).length, 1);
+  await o.session.heard(heard.find((n) => n.includes('look:')));
+  assert.deepEqual([o.state('a'), o.row('a').phase], ['not_shared', 'idle']);
+});

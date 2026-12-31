@@ -376,7 +376,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (revision <= numberOf(keyOf(id))) return;
     const number = { revision, until: serverNow() + lateMs };
     let kept = put(at + revision, number);
-    for (const name of instead) if (!kept) { drop(name); kept = put(at + revision, number); }
+    for (const name of [lookAt(keyOf(id)), ...instead]) if (!kept) { drop(name); kept = put(at + revision, number); }
     if (kept) for (const [name, k] of entriesOf(at)) if (k.revision < revision) drop(name);
     heardHere(at + revision);
   };
@@ -468,7 +468,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (!newest && !view.status) return false; // the card went away since
     // The club may take a child off without a new number: two answers under one number that crossed are asked about again.
     const disputed: string[] = [];
-    const moved: ProfileSharingChild[] = []; // there, or taken off, under the same number: no other card can tell by the number
+    const moved: { id: string; state: string; revision: number }[] = []; // seen otherwise than any card here or in another tab last did
     const merged = read.status.children.map((c) => {
       const old = childOf(c.athleteId);
       const later = !old || c.revision > old.revision || (c.revision === old.revision && mine > (knownAt.get(c.athleteId) ?? 0));
@@ -481,7 +481,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const known = seenBefore.get(c.athleteId);
       const overtaken = (known === undefined ? c.revision > 0 && !numbersBefore.has(numberAt(keyOf(c.athleteId)) + c.revision) : c.revision > known) && numberOf(keyOf(c.athleteId)) >= c.revision && look?.revision !== c.revision;
       if (overtaken && !disputed.includes(c.athleteId)) disputed.push(c.athleteId);
-      if (!crossed && look?.revision === c.revision && look.state !== c.state) moved.push(c);
+      const before = entriesOf(lookAt(keyOf(c.athleteId)))[0]?.[1];
+      if (!crossed && !overtaken && (!before || (before.revision <= c.revision && before.state !== c.state))) moved.push({ id: c.athleteId, state: c.state, revision: c.revision });
       if (!crossed && c.revision >= (look?.revision ?? 0)) lastLook.set(keyOf(c.athleteId), { state: c.state, revision: c.revision, learned: looks });
       return later ? c : old;
     });
@@ -493,6 +494,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     listed = { ids: new Set(byId.keys()), learned: looks };
     const status = newest ? { ...read.status, children: merged.filter((c) => !inDoubt.has(c.athleteId)) }
       : { ...view.status!, children: view.status!.children.filter((c) => !inDoubt.has(c.athleteId)).map((c) => byId.get(c.athleteId) || c) };
+    // No longer theirs: no card here, nor in another tab, goes on showing them.
+    if (newest && !inDoubt.size) for (const [name, was] of entriesOf(lookAt(`${cardKey.slice(0, -1)},`))) {
+      const id = JSON.parse(name.slice(lookAt('').length))[3];
+      if (was.state !== 'gone' && !byId.has(id)) { moved.push({ id, state: 'gone', revision: was.revision }); lastLook.delete(keyOf(id)); }
+    }
     if (newest) lastRead = mine;
     // Only of the children there now: one who is gone and comes back starts again, whatever was being saved for them.
     for (const id of disputed) { unsureSince.set(id, reads); split.add(id); }
@@ -519,8 +525,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     show({ status, rows, cooling: isCooling() });
     if (disputed.length || inDoubt.size) void catchUp();
     for (const c of moved) {
-      put(lookAt(keyOf(c.athleteId)), { state: c.state, revision: c.revision, until: serverNow(), id: Math.random() });
-      heardHere(lookAt(keyOf(c.athleteId)));
+      put(lookAt(keyOf(c.id)), { state: c.state, revision: c.revision, until: serverNow() });
+      heardHere(lookAt(keyOf(c.id)));
     }
     return Boolean(view.status);
   };
@@ -571,7 +577,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const mine: Pending = { id: `${Date.now()}-${Math.random()}`, choice, revision: shown.revision, until: serverNow() + lateMs };
       // Kept before anything is waited for, so that no other tab confirms "Do not share" meanwhile. A share nobody else would know
       // of is not sent; a stop always is.
-      const known = put(sentAt(key) + mine.id, mine);
+      let known = put(sentAt(key) + mine.id, mine);
+      if (!known) { drop(lookAt(key)); known = put(sentAt(key) + mine.id, mine); } // what was last read of them can go
       heardHere(sentAt(key) + mine.id);
       const whose = family;
       const idToken = known || choice === 'stop' ? await token() : null;
@@ -704,8 +711,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (other) {
         const found = entriesOf(entry!)[0]?.[1];
         if (!found || (found.state === other.state && found.revision === other.revision) || found.revision < other.revision) return;
-        if (rowOf(other.athleteId).phase !== 'saving') {
-          unsureSince.set(other.athleteId, reads);
+        unsureSince.set(other.athleteId, reads); // whatever is on its way for them now is from before this
+        if (found.state === 'gone') show({ ...view, status: { ...view.status, children: view.status.children.filter((c) => c !== other) } });
+        else if (rowOf(other.athleteId).phase !== 'saving') {
           cool();
           setRow(other.athleteId, { phase: 'unknown', message: null });
         }
