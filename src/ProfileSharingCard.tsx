@@ -137,7 +137,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           const id = c.athleteId;
           const name = nameOf(c);
           // Two rows a parent could not tell apart: neither is shared by a guess.
-          const alike = status.children.some((o) => o !== c && looks(nameOf(o)) === looks(name));
+          const alike = [...status.children, ...(view.doubted ?? [])].some((o) => o !== c && looks(nameOf(o)) === looks(name));
           const off = row.phase === 'saving' || view.cooling;
           const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.

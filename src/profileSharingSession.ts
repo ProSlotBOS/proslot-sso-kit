@@ -161,6 +161,8 @@ export interface ProfileSharingView {
   rows: Record<string, ProfileSharingRow>;
   /** Just pressed or settled: no button works yet. What a row says moves the ones below it, and a second click must press none. */
   cooling: boolean;
+  /** Children two answers differ about, who are not shown: another with the same name cannot be told from them until that is settled. */
+  doubted?: ProfileSharingChild[];
 }
 
 const ROW: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
@@ -412,14 +414,17 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
    * off the child, which makes no new one) may be older than the share, so only time settles that. A stop is carried out
    * whenever it arrives; one that arrives that late takes away what they asked to have taken away.
    */
+  const remember = (id: string) => {
+    for (const p of sentFor(keyOf(id))) {
+      const known = held.get(keyOf(id))?.find((h) => h.p.id === p.id);
+      if (!known || p.until > known.p.until) hold(id, p, known?.own ?? false); // it gets longer as it is sent
+    }
+  };
   const stillPending = (child: ProfileSharingChild, readAt: number | null): Pending | null => {
     const key = keyOf(child.athleteId);
     let last: Pending | null = null;
     let done = false;
-    for (const p of sentFor(key)) {
-      const known = held.get(key)?.find((h) => h.p.id === p.id);
-      if (!known || p.until > known.p.until) hold(child.athleteId, p, known?.own ?? false); // it gets longer as it is sent
-    }
+    remember(child.athleteId);
     for (const h of held.get(key) ?? []) {
       const { p } = h;
       const settled = child.revision > p.revision || (readAt !== null && p.choice === 'stop' && child.revision === p.revision && DONE.stop.includes(child.state))
@@ -543,7 +548,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (isCooling() && !view.cooling) warm();
     // Seen to change without a press of theirs: what the buttons say may have moved under the pointer.
     if (view.status && status.children.some((c) => childOf(c.athleteId)?.state !== c.state)) cool();
-    show({ status, rows, cooling: isCooling() });
+    const shown = new Set(status.children.map((c) => c.athleteId));
+    const doubted = [...new Map([...(view.doubted ?? []), ...(view.status?.children ?? []), ...merged].map((c) => [c.athleteId, c])).values()]
+      .filter((c) => !shown.has(c.athleteId) && (inDoubt.has(c.athleteId) || (doubtedAt.get(c.athleteId) ?? 0) >= mine));
+    show({ status, rows, cooling: isCooling(), doubted });
     if (newest && !inDoubt.size) { put(listAt(cardKey), { revision: 0, until: serverNow(), ids: [...byId.keys()], n: Math.random() }); heardHere(listAt(cardKey)); }
     if (disputed.length || inDoubt.size) void catchUp();
     for (const c of moved) {
@@ -768,7 +776,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         const rows = { ...view.rows };
         for (const c of gone) { delete rows[c.athleteId]; unsureSince.set(c.athleteId, reads); }
         cool();
-        show({ ...view, rows, status: { ...view.status, children: view.status.children.filter((c) => !gone.includes(c)) } });
+        show({ ...view, rows, doubted: [...(view.doubted ?? []), ...gone], status: { ...view.status, children: view.status.children.filter((c) => !gone.includes(c)) } });
         await catchUp();
         return;
       }
@@ -795,7 +803,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       let changed = false;
       for (const c of view.status.children) {
         const row = rowOf(c.athleteId);
-        if (row.phase === 'saving') continue; // its own request settles it
+        if (row.phase === 'saving') { remember(c.athleteId); continue; } // its own request settles it
         const pending = stillPending(c, null)?.choice ?? null;
         // Its entry gone does not make a row known: only a read does.
         if (row.phase === 'unknown' && !pending && !unsureSince.has(c.athleteId)) unsureSince.set(c.athleteId, reads);

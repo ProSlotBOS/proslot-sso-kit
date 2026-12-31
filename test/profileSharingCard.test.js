@@ -2538,3 +2538,24 @@ live('a child first named by a read from before the page was left waits for a ne
   give(before); await looking;
   assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['a']);
 });
+
+live('a child two answers differ about is still told of, so that one with the same name is not shared for them', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const gives = [];
+  const old = s.read();
+  s.hooks.GET = () => new Promise((r) => { gives.push(r); });
+  const one = o.session.load();
+  const two = o.session.load();
+  await until(() => gives.length === 2);
+  s.set('b', 'not_shared');
+  const both = s.read();
+  s.hooks.GET = () => json(500, {});
+  gives[0](both); await one;
+  gives[1](old); await two;
+  assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.view.doubted.map((c) => c.athleteId)], [['a'], ['b']]);
+  s.hooks.GET = null;
+  await o.session.load();
+  assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.view.doubted], [['a', 'b'], []]);
+});
