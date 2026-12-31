@@ -179,6 +179,7 @@ interface Pending { id: string; choice: ProfileSharingChoice; revision: number; 
 export const PROFILE_SHARING_STORE = 'proslot.profileSharing.v1:';
 /** Each request is an entry of its own, and so is each number seen of a child: two tabs never write over one another's. */
 const sentAt = (key: string) => `${PROFILE_SHARING_STORE}sent:${key}:`;
+const lookAt = (key: string) => `${PROFILE_SHARING_STORE}look:${key}`;
 const numberAt = (key: string) => `${PROFILE_SHARING_STORE}number:${key}:`;
 /** What nobody came back to is thrown away after this long. Nothing is decided by it. */
 const LITTER_MS = 90 * 24 * 60 * 60_000;
@@ -197,7 +198,7 @@ function drop(name: string) {
 }
 /** Throws away what is long past its time, by the server's clock: a device's can be set. */
 function tidy(now: number) {
-  for (const kind of ['sent:', 'number:']) for (const [name, value] of entriesOf(PROFILE_SHARING_STORE + kind)) if (value.until + LITTER_MS < now) drop(name);
+  for (const kind of ['sent:', 'number:', 'look:']) for (const [name, value] of entriesOf(PROFILE_SHARING_STORE + kind)) if (value.until + LITTER_MS < now) drop(name);
 }
 /** The entries under this name. */
 const entries = (prefix: string): any[] => entriesOf(prefix).map(([, value]) => value);
@@ -245,8 +246,6 @@ const lastLook = new Map<string, { state: ProfileSharingState; revision: number;
 /** Every read and saved choice on this page, numbered as it begins: a read begun before another ended says nothing of which is newer. */
 let looks = 0;
 /** What a card that is gone was still to tell its site, once a read had settled it: for the next card there. */
-/** From one card to the others on the page: read again. */
-const LOOK_AGAIN = 'look-again';
 const leftOwed = new Map<string, Owed>();
 type Owed = { state: ProfileSharingState; revision: number };
 /** The later of two answers is the one to be told, whichever came last. */
@@ -291,8 +290,6 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const letGo = (id: string, gone: (h: Held) => boolean) => held.set(keyOf(id), (held.get(keyOf(id)) ?? []).filter((h) => !gone(h)));
 
   /** What the site is to be told of a child once a read has settled what stands. */
-  const owed = new Map<string, Owed>();
-  const owe = (id: string, owing: Owed) => { if (owing.revision >= (owed.get(id)?.revision ?? 0)) owed.set(id, owing); };
   /** Up by one whenever the site turns out to have signed in someone else: no read begun before that is shown. */
   let family = 0;
   let cleared = false; // nothing is shown because it could not be told who is signed in
@@ -305,6 +302,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const cardKey = JSON.stringify([apiUrl, orgId, uid]);
 
   /** The highest number seen for the child, by any tab, or by this page should the browser have let go of what it kept. */
+  /** The children the last answer named, and when it came. */
+  let listed: { ids: Set<string>; learned: number } | null = null;
   const newestOf = (id: string) => Math.max(numberOf(keyOf(id)), lastLook.get(keyOf(id))?.revision ?? 0);
 
   /** The account a card on this page has found signed in. */
@@ -319,8 +318,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     cleared = !whose;
     family += 1;
     lastRead = 0;
-    for (const [id, owing] of owed) leave(keyOf(id), owing); // told when this account is back
-    owed.clear();
+    listed = null;
     show(NOTHING);
   };
 
@@ -390,8 +388,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   };
   /** Tell the site of a change, once, and only of the last one known of. */
   const tell = (id: string, state: ProfileSharingState, revision: number) => {
-    if (!over && unsureSince.has(id)) { owe(id, { state, revision }); return; } // two answers disagree: said when one has settled it
-    owed.delete(id);
+    if (!over && unsureSince.has(id)) { leave(keyOf(id), { state, revision }); return; } // two answers disagree: said when one has settled it
+    if ((leftOwed.get(keyOf(id))?.revision ?? 0) <= revision) leftOwed.delete(keyOf(id));
     const what = `${revision}|${state}`;
     if (over || atScreen.uid !== uid || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
     told.set(keyOf(id), what);
@@ -470,7 +468,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (!newest && !view.status) return false; // the card went away since
     // The club may take a child off without a new number: two answers under one number that crossed are asked about again.
     const disputed: string[] = [];
-    let moved = false; // there, or taken off, under the same number: the other cards here cannot tell by the number
+    const moved: ProfileSharingChild[] = []; // there, or taken off, under the same number: no other card can tell by the number
     const merged = read.status.children.map((c) => {
       const old = childOf(c.athleteId);
       const later = !old || c.revision > old.revision || (c.revision === old.revision && mine > (knownAt.get(c.athleteId) ?? 0));
@@ -483,14 +481,18 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const known = seenBefore.get(c.athleteId);
       const overtaken = (known === undefined ? c.revision > 0 && !numbersBefore.has(numberAt(keyOf(c.athleteId)) + c.revision) : c.revision > known) && numberOf(keyOf(c.athleteId)) >= c.revision && look?.revision !== c.revision;
       if (overtaken && !disputed.includes(c.athleteId)) disputed.push(c.athleteId);
-      if (!crossed && look?.revision === c.revision && look.state !== c.state) moved = true;
+      if (!crossed && look?.revision === c.revision && look.state !== c.state) moved.push(c);
       if (!crossed && c.revision >= (look?.revision ?? 0)) lastLook.set(keyOf(c.athleteId), { state: c.state, revision: c.revision, learned: looks });
       return later ? c : old;
     });
     // A read that a later one has overtaken still counts for what it says of each child, not for the list or the wording.
     const byId = new Map(merged.map((c) => [c.athleteId, c]));
-    const status = newest ? { ...read.status, children: merged }
-      : { ...view.status!, children: view.status!.children.map((c) => byId.get(c.athleteId) || c) };
+    // Two reads that crossed and name different children: either may be the later, so one that is not on both is not shown until
+    // a read of its own says.
+    const inDoubt = new Set(listed && began <= listed.learned ? [...listed.ids, ...byId.keys()].filter((id) => !listed!.ids.has(id) || !byId.has(id)) : []);
+    listed = { ids: new Set(byId.keys()), learned: looks };
+    const status = newest ? { ...read.status, children: merged.filter((c) => !inDoubt.has(c.athleteId)) }
+      : { ...view.status!, children: view.status!.children.filter((c) => !inDoubt.has(c.athleteId)).map((c) => byId.get(c.athleteId) || c) };
     if (newest) lastRead = mine;
     // Only of the children there now: one who is gone and comes back starts again, whatever was being saved for them.
     for (const id of disputed) { unsureSince.set(id, reads); split.add(id); }
@@ -499,13 +501,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const row = rowOf(c.athleteId);
       if (byId.has(c.athleteId)) noted(c.athleteId, c.revision, sentFor(keyOf(c.athleteId)).filter((p) => p.revision < c.revision).map((p) => sentAt(keyOf(c.athleteId)) + p.id));
       if (byId.has(c.athleteId) && mine > (unsureSince.get(c.athleteId) ?? Infinity)) { unsureSince.delete(c.athleteId); split.delete(c.athleteId); }
-      const left = leftOwed.get(keyOf(c.athleteId));
-      if (left && left.revision > (owed.get(c.athleteId)?.revision ?? -1)) owed.set(c.athleteId, left);
-      leftOwed.delete(keyOf(c.athleteId));
-      const waiting = owed.get(c.athleteId);
+      const waiting = leftOwed.get(keyOf(c.athleteId));
       // A read from before the answer does not settle it.
       const due = unsureSince.has(c.athleteId) || !waiting || waiting.revision > c.revision ? undefined : waiting;
-      owed.delete(due ? c.athleteId : '');
+      if (due) leftOwed.delete(keyOf(c.athleteId));
       if (due && Object.values(DONE).some((states) => states.includes(due.state) && states.includes(c.state))) tell(c.athleteId, c.state, c.revision);
       if (row.phase === 'saving') { rows[c.athleteId] = row; continue; } // its own request settles it
       const old = childOf(c.athleteId);
@@ -518,8 +517,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     // Seen to change without a press of theirs: what the buttons say may have moved under the pointer.
     if (view.status && status.children.some((c) => childOf(c.athleteId)?.state !== c.state)) cool();
     show({ status, rows, cooling: isCooling() });
-    if (disputed.length) void catchUp();
-    if (moved) heardHere(LOOK_AGAIN);
+    if (disputed.length || inDoubt.size) void catchUp();
+    for (const c of moved) {
+      put(lookAt(keyOf(c.athleteId)), { state: c.state, revision: c.revision, until: serverNow(), id: Math.random() });
+      heardHere(lookAt(keyOf(c.athleteId)));
+    }
     return Boolean(view.status);
   };
 
@@ -638,7 +640,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
           if (over) { handOn(); return; }
           const now = childOf(id);
           if (seen && now && DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
-          if (!seen) owe(id, answer); // said once a read has settled it
+          if (!seen) leave(keyOf(id), answer); // said once a read has settled it
           settle(id, seen ? seenAt.server : null, { declined: false, reopened: false, message: null, ...(seen ? {} : { phase: 'unknown' as const }) });
         }
         return;
@@ -697,7 +699,19 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     /** Another tab has sent a choice or seen a later one: what this card shows of that child is not known until it is read again. */
     async heard(entry?: string | null) {
       if (over || !view.status) return;
-      if (entry === LOOK_AGAIN) { await catchUp(); return; }
+      // Another card read this child otherwise than this one shows, under the same number: not known until it is read again.
+      const other = view.status.children.find((c) => entry === lookAt(keyOf(c.athleteId)));
+      if (other) {
+        const found = entriesOf(entry!)[0]?.[1];
+        if (!found || (found.state === other.state && found.revision === other.revision) || found.revision < other.revision) return;
+        if (rowOf(other.athleteId).phase !== 'saving') {
+          unsureSince.set(other.athleteId, reads);
+          cool();
+          setRow(other.athleteId, { phase: 'unknown', message: null });
+        }
+        await catchUp();
+        return;
+      }
       // An entry another tab took away is one it saw the end of. All of them gone at once (null) says nothing of how they ended.
       for (const id of entry === null ? [] : view.status.children.map((c) => c.athleteId)) {
         const still = new Set(sentFor(keyOf(id)).map((p) => p.id));
@@ -725,8 +739,6 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */
     end() {
       over = true;
-      for (const [id, owing] of owed) leave(keyOf(id), owing);
-      owed.clear();
       onThisPage.delete(hear); tellers.delete(teller); takers.delete(taker); accountSeen.delete(accountIs);
     },
   };
@@ -740,10 +752,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     }
     if (whose !== family) { leave(keyOf(id), answer); return; } // signed out, or somebody else: told when this parent is back
     const now = childOf(id);
-    if (read && !now) return; // no longer theirs to hear of
+    if (!now && view.status) return; // no longer theirs to hear of
     const look = now ?? lastLook.get(keyOf(id));
     const disputed = elsewhere || !!look && look.revision === answer.revision && look.state !== answer.state;
-    if (!now || !read) { if (disputed) owe(id, answer); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
+    if (!now || !read) { if (disputed) leave(keyOf(id), answer); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
   };
   const hear = (entry: string) => { void session.heard(entry); };
   onThisPage.set(hear, cardKey);

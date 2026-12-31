@@ -2079,3 +2079,52 @@ live('a saved choice is told to the first card that has someone to tell', async 
   await third.session.load();
   assert.deepEqual(third.changes, [['a', 'shared']]);
 });
+
+live('two reads that crossed and name different children are settled by one more', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let late;
+  s.hooks.GET = () => new Promise((r) => { late = () => r(s.read()); });
+  const first = o.session.load();
+  await until(() => late);
+  s.hooks.GET = null;
+  await o.session.load();
+  delete s.states.a; // before the first read reaches the server
+  late(); await first;
+  await until(() => o.view.status.children.length === 1);
+  assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('a card told that a child was taken off says nothing of the child until it can read', async () => {
+  const s = server({ a: 'shared' });
+  const one = open();
+  const two = open({ orgId: `club${club}`, timeoutMs: 1000 });
+  await one.session.load();
+  await two.session.load();
+  s.states.a = 'not_shared';
+  let reads = 0;
+  s.hooks.GET = () => { reads += 1; return reads === 1 ? s.read() : json(500, {}); };
+  await one.session.resumed();
+  await until(() => two.row('a').phase === 'unknown');
+  s.hooks.GET = null;
+  await two.session.resumed();
+  assert.deepEqual([two.state('a'), two.row('a').phase], ['not_shared', 'idle']);
+});
+
+live('another card on the page tells of a save the first could not confirm', async () => {
+  const s = server({ a: 'not_shared' });
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const first = open({ timeoutMs: 1000, onChange: undefined });
+  await first.session.load();
+  const sharing = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  await first.session.resumed();
+  s.hooks.GET = () => json(500, {});
+  answer(); await sharing;
+  s.hooks.GET = null;
+  const second = open({ orgId: `club${club}` });
+  await second.session.load();
+  assert.deepEqual(second.changes, [['a', 'shared']]);
+});
