@@ -95,7 +95,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
     session.current = s;
     void s.load();
     // Told only of what other tabs keep, never of this one's own.
-    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(e.key); };
+    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(e.key, true); };
     const onLook = () => { if (document.visibilityState === 'visible') void s.resumed(); };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onLook);

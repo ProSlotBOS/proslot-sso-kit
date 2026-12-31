@@ -2248,3 +2248,48 @@ live('a save answered after another tab saw the child gone is not shown or told'
   answer(); await sharing;
   assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.changes], [['b'], []]);
 });
+
+live('a club that asks no more, and names no child, takes the child off the other cards too', async () => {
+  const s = server({ a: 'shared' });
+  const o = open(); const other = open({ orgId: `club${club}` });
+  await o.session.load(); await other.session.load();
+  s.hooks.GET = () => json(200, { enabled: false, children: [] });
+  await o.session.resumed();
+  await until(() => !other.view.status);
+  assert.equal(other.view.status, null);
+});
+
+live('a list kept by this page alone gives way to what another tab writes later', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open();
+  const real = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = () => { throw new Error('full'); };
+  try { await o.session.load(); } finally { globalThis.localStorage.setItem = real; }
+  delete s.states.a;
+  const names = [];
+  globalThis.localStorage.setItem = (name, text) => { names.push(name); return real.call(globalThis.localStorage, name, text); };
+  try { const tab = await anotherTab(); await tab.session.load(); } finally { globalThis.localStorage.setItem = real; }
+  s.hooks.GET = () => json(500, {});
+  await o.session.heard(names.find((n) => n.includes('list:')), true);
+  assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('a save answered to a card that is gone is not told by the next, once another tab saw the child gone', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const sharing = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  o.session.end();
+  delete s.states.a;
+  const tab = await anotherTab();
+  await tab.session.load();
+  s.hooks.GET = () => json(500, {});
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  answer(); await sharing;
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual([o.changes, next.changes], [[], []]);
+});

@@ -467,7 +467,12 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (read.kind === 'ok' && read.status.now) tidy(begun);
     const newest = mine > lastRead;
     if (read.kind === 'off') {
-      if (newest) { lastRead = mine; show(NOTHING); }
+      if (newest) {
+        lastRead = mine;
+        show(NOTHING);
+        // No child is left to name: the other cards and tabs are told.
+        if (listOf(cardKey)?.length) { put(listAt(cardKey), { revision: 0, until: serverNow(), ids: [], n: Math.random() }); heardHere(listAt(cardKey)); }
+      }
       return false;
     }
     if (!newest && !view.status) return false; // the card went away since
@@ -712,7 +717,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     },
 
     /** Another tab has sent a choice or seen a later one: what this card shows of that child is not known until it is read again. */
-    async heard(entry?: string | null) {
+    async heard(entry?: string | null, otherTab = false) {
+      // What this page kept for itself, when the browser had no room, is older than what another tab has written since.
+      if (otherTab && entry && [`${PROFILE_SHARING_STORE}look:`, `${PROFILE_SHARING_STORE}list:`].some((kind) => entry.startsWith(kind))) inPage.delete(entry);
       if (over || !view.status) return;
       if (entry === listAt(cardKey)) {
         // Named no longer: off this card until a read of its own says.
@@ -779,7 +786,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     }
     if (whose !== family || atScreen.uid !== uid) { leave(keyOf(id), answer); return; } // signed out, or somebody else: told when this parent is back
     const now = childOf(id);
-    if (!now && view.status) return; // no longer theirs to hear of
+    if ((!now && view.status) || listOf(cardKey)?.includes(id) === false) return; // no longer theirs to hear of
     const look = now ?? lastLook.get(keyOf(id));
     const disputed = elsewhere || !!look && look.revision === answer.revision && look.state !== answer.state;
     if (!now || !read) { if (disputed) leave(keyOf(id), answer); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
