@@ -2201,3 +2201,20 @@ live('after a save here, a child found gone in another tab is taken off here too
   s.hooks.GET = null;
   assert.equal(o.row('a'), undefined);
 });
+
+live('two late first reads in other tabs, under a later number: neither brings back a child who is gone', async () => {
+  const s = server({ a: 'shared', b: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.set('a', 'withdrawn');
+  const gives = [];
+  s.hooks.GET = () => new Promise((r) => { const was = s.read(); gives.push(() => r(was)); });
+  const tabs2 = [await anotherTab(), await anotherTab()];
+  const loading = tabs2.map((t) => t.session.load());
+  await until(() => gives.length === 2);
+  s.hooks.GET = null;
+  delete s.states.a;
+  await o.session.resumed();
+  for (const [i, give] of gives.entries()) { give(); await loading[i]; await new Promise((r) => setTimeout(r, 15)); }
+  assert.deepEqual(tabs2.map((t) => t.view.status.children.map((c) => c.athleteId)), [['b'], ['b']]);
+});

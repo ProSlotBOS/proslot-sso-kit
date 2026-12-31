@@ -485,7 +485,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (overtaken && !disputed.includes(c.athleteId)) disputed.push(c.athleteId);
       const before = entriesOf(lookAt(keyOf(c.athleteId)))[0]?.[1];
       // Read otherwise in another tab, or by another card, while this was on its way: which is the later, only one more read says.
-      const since = !!before && before.state !== c.state && before.revision >= c.revision && looksBefore.get(lookAt(keyOf(c.athleteId))) !== JSON.stringify(before);
+      const since = !!before && before.state !== c.state && (before.state === 'gone' || before.revision >= c.revision) && looksBefore.get(lookAt(keyOf(c.athleteId))) !== JSON.stringify(before);
       if (since && before.state === 'gone') doubted.push(c.athleteId);
       else if (since && !disputed.includes(c.athleteId)) disputed.push(c.athleteId);
       if (!since && !crossed && !overtaken && (!before || (before.revision <= c.revision && before.state !== c.state))) moved.push({ id: c.athleteId, state: c.state, revision: c.revision });
@@ -497,7 +497,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     // Two reads that crossed and name different children: either may be the later, so one that is not on both is not shown until
     // a read of its own says.
     const inDoubt = new Set(listed && began <= listed.learned ? [...listed.ids, ...byId.keys()].filter((id) => !listed!.ids.has(id) || !byId.has(id)) : []);
-    for (const id of doubted) { inDoubt.add(id); drop(lookAt(keyOf(id))); }
+    for (const id of doubted) inDoubt.add(id);
     listed = { ids: new Set(byId.keys()), learned: looks };
     const status = newest ? { ...read.status, children: merged.filter((c) => !inDoubt.has(c.athleteId)) }
       : { ...view.status!, children: view.status!.children.filter((c) => !inDoubt.has(c.athleteId)).map((c) => byId.get(c.athleteId) || c) };
@@ -770,7 +770,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (next) void next[0](id, choice, answer, elsewhere); else leave(keyOf(id), answer);
       return;
     }
-    if (whose !== family) { leave(keyOf(id), answer); return; } // signed out, or somebody else: told when this parent is back
+    if (whose !== family || atScreen.uid !== uid) { leave(keyOf(id), answer); return; } // signed out, or somebody else: told when this parent is back
     const now = childOf(id);
     if (!now && view.status) return; // no longer theirs to hear of
     const look = now ?? lastLook.get(keyOf(id));
