@@ -199,14 +199,6 @@ function drop(name: string) {
   inPage.delete(name);
   try { store()?.removeItem(name); } catch { /* not allowed */ }
 }
-/** Makes room in the browser: this page still knows it. */
-function toPage(name: string) {
-  let text: string | null = null;
-  try { text = store()?.getItem(name) ?? null; } catch { /* not allowed */ }
-  text ??= inPage.get(name) ?? null;
-  drop(name);
-  if (text) inPage.set(name, text);
-}
 /** Throws away what is long past its time, by the server's clock: a device's can be set. */
 function tidy(now: number) {
   for (const kind of ['sent:', 'number:', 'look:', 'list:']) for (const [name, value] of entriesOf(PROFILE_SHARING_STORE + kind)) if (value.until + LITTER_MS < now) drop(name);
@@ -389,7 +381,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (revision <= numberOf(keyOf(id))) return;
     const number = { revision, until: serverNow() + lateMs };
     let kept = put(at + revision, number);
-    for (const name of [lookAt(keyOf(id)), listAt(cardKey), ...instead]) if (!kept) { if (name === listAt(cardKey)) toPage(name); else drop(name); kept = put(at + revision, number); }
+    for (const name of [lookAt(keyOf(id)), ...instead]) if (!kept) { drop(name); kept = put(at + revision, number); }
     if (kept) for (const [name, k] of entriesOf(at)) if (k.revision < revision) drop(name);
     heardHere(at + revision);
   };
@@ -482,7 +474,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         show(NOTHING);
         // No child is left to name: the other cards and tabs are told.
         if (listOf(cardKey)?.length) { put(listAt(cardKey), { revision: 0, until: serverNow(), ids: [], n: Math.random() }); heardHere(listAt(cardKey)); }
-      }
+      } else if (view.status) void catchUp(); // which of the two is the later, only one more read says
       return false;
     }
     if (!newest && !view.status) return false; // the card went away since
@@ -600,7 +592,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       // Kept before anything is waited for, so that no other tab confirms "Do not share" meanwhile. A share nobody else would know
       // of is not sent; a stop always is.
       let known = put(sentAt(key) + mine.id, mine);
-      if (!known) { drop(lookAt(key)); toPage(listAt(cardKey)); known = put(sentAt(key) + mine.id, mine); } // what was last read of them can go
+      if (!known) { drop(lookAt(key)); known = put(sentAt(key) + mine.id, mine); } // what was last read of them can go
       heardHere(sentAt(key) + mine.id);
       const whose = family;
       const idToken = known || choice === 'stop' ? await token() : null;

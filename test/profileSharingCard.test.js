@@ -1276,11 +1276,11 @@ live('with no room left, a saved choice\'s number takes the place of the choice,
   const { setItem } = globalThis.localStorage;
   let full = false;
   s.hooks.POST = (id) => { full = true; return s.apply(id, 'POST'); };
-  const room = () => [...kept.keys()].filter((k) => k.includes(`club${club}`)).length;
+  const room = () => [...kept.keys()].filter((k) => k.includes(`club${club}`) && !k.includes('list:')).length;
   globalThis.localStorage.setItem = (k, v) => { if (full && !kept.has(k) && room() > 0) throw new Error('full'); setItem(k, v); };
   try { await o.session.choose('a', 'share', o.shown('a')); } finally { globalThis.localStorage.setItem = setItem; }
   assert.equal(o.state('a'), 'shared');
-  assert.deepEqual([...kept.keys()].filter((k) => k.includes(`club${club}`)).map((k) => k.split(':').slice(-1)[0]), ['1']);
+  assert.deepEqual([...kept.keys()].filter((k) => k.includes(`club${club}`) && !k.includes('list:')).map((k) => k.split(':').slice(-1)[0]), ['1']);
 });
 
 live('the site is not told of a change two reads disagree about until one has settled it', async () => {
@@ -1350,7 +1350,7 @@ live('with no room left, a number a read shows takes the place of the choice it 
   await o.session.load();
   const { setItem } = globalThis.localStorage;
   let full = false;
-  const mineNow = () => [...kept.keys()].filter((k) => k.includes(`club${club}`));
+  const mineNow = () => [...kept.keys()].filter((k) => k.includes(`club${club}`) && !k.includes('list:'));
   s.hooks.POST = (id) => { full = true; s.apply(id, 'POST'); throw new Error('cut off'); };
   globalThis.localStorage.setItem = (k, v) => { if (full && !kept.has(k) && mineNow().length > 0) throw new Error('full'); setItem(k, v); };
   try { await o.session.choose('a', 'share', o.shown('a')); } finally { globalThis.localStorage.setItem = setItem; }
@@ -2400,4 +2400,21 @@ live('an answer lost to a card that is gone is looked into by the card in its pl
   cut(); await sharing;
   await until(() => next.view.status.children[0].state === 'shared');
   assert.deepEqual(next.changes, [['a', 'shared']]);
+});
+
+live('an answer that the club does not ask, overtaken by one that it does, is asked about again', async () => {
+  const s = server({ a: 'not_shared' });
+  let give;
+  s.hooks.GET = () => new Promise((r) => { give = r; });
+  const o = open({ timeoutMs: 1000 });
+  const first = o.session.load();
+  await until(() => give);
+  s.hooks.GET = null;
+  const other = open({ orgId: `club${club}` });
+  await other.session.load();
+  await other.session.resumed();
+  assert.ok(other.view.status);
+  s.hooks.GET = () => json(200, { enabled: false, children: [] });
+  give(json(200, { enabled: false, children: [] })); await first;
+  await until(() => !o.view.status && !other.view.status);
 });
