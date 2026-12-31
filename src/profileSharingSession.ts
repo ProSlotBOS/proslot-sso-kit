@@ -512,6 +512,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const doubt = (ids: Set<string>) => { for (const id of [...ids, ...byId.keys()]) if (!ids.has(id) || !byId.has(id)) inDoubt.add(id); };
     if (listed && began <= listed.learned) doubt(listed.ids);
     if (JSON.stringify(entries(listAt(cardKey))[0]) !== listBefore) doubt(new Set(listOf(cardKey) ?? byId.keys())); // by another card, or in another tab
+    // One this card did not show, by a read from before the page was left: not until a new one says so.
+    if (mine <= missedAt) for (const id of byId.keys()) if (!childOf(id)) inDoubt.add(id);
     for (const id of inDoubt) doubtedAt.set(id, reads);
     // And stays off through every answer to a read begun before the two were seen to differ.
     for (const id of byId.keys()) if ((doubtedAt.get(id) ?? 0) >= mine) inDoubt.add(id); else if (newest) doubtedAt.delete(id);
@@ -735,6 +737,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       }
       // It could not be read, and much may have changed: nothing is said of any child until it can.
       missed += 1;
+      missedAt = reads;
       const rows = { ...view.rows };
       for (const c of view.status.children) {
         unsureSince.set(c.athleteId, reads); // nor by a read from before this, which one being saved may be waiting for
@@ -750,8 +753,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (otherTab && entry && [`${PROFILE_SHARING_STORE}look:`, `${PROFILE_SHARING_STORE}list:`].some((kind) => entry.startsWith(kind))) inPage.delete(entry);
       // Of another club, or another account: nothing here follows from it.
       if (entry && entry !== listAt(cardKey) && !['sent:', 'number:', 'look:'].some((kind) => entry.startsWith(`${PROFILE_SHARING_STORE}${kind}${cardKey.slice(0, -1)},`))) return;
-      // Nothing is on this card yet: a request another tab has seen the end of is let go all the same.
-      if (!over && !view.status && entry) {
+      // A request another tab has seen the end of is let go, whether or not the child is on this card just now.
+      if (!over && entry) {
         for (const [key, all] of held) {
           if (entry.startsWith(sentAt(key)) && !sentFor(key).some((p) => entry === sentAt(key) + p.id)) held.set(key, all.filter((h) => h.own || entry !== sentAt(key) + h.p.id));
         }

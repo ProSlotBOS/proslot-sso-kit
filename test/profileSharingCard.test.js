@@ -2522,3 +2522,19 @@ live('a first read that comes in just before a look at coming back fails is not 
   gives[1](json(500, {})); await back;
   assert.equal(o.view.rows.a.phase, 'unknown');
 });
+
+live('a child first named by a read from before the page was left waits for a new one', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let give;
+  s.hooks.GET = () => new Promise((r) => { give = r; });
+  const looking = o.session.load();
+  await until(() => give);
+  s.set('b', 'not_shared');
+  const before = s.read();
+  s.hooks.GET = () => json(500, {});
+  await o.session.resumed();
+  give(before); await looking;
+  assert.deepEqual(o.view.status.children.map((c) => c.athleteId), ['a']);
+});
