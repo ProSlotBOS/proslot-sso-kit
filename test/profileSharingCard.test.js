@@ -1202,3 +1202,46 @@ live('a card whose first read failed reads again when the page is looked at', as
   await off.session.resumed();
   assert.equal(s.sent('GET'), reads); // a club that does not ask is not asked again
 });
+
+live('a saved choice\'s number is kept before the choice itself is taken away', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const seen = [];
+  const { removeItem } = globalThis.localStorage;
+  globalThis.localStorage.removeItem = (k) => { if (k.includes(':sent:')) seen.push([...kept.keys()].some((n) => n.includes(`club${club}`) && n.endsWith(':1'))); removeItem(k); };
+  try { await o.session.choose('a', 'share', o.shown('a')); } finally { globalThis.localStorage.removeItem = removeItem; }
+  assert.deepEqual([seen.length > 0, seen.every(Boolean), s.sent('POST')], [true, true, 1]);
+});
+
+live('two reads that overlapped and disagree under one number are asked about again, whichever began first', async () => {
+  const s = server({ a: 'shared', b: 'not_shared' });
+  s.rev.a = 1;
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const gives = [];
+  s.hooks.GET = () => new Promise((r) => { gives.push(r); });
+  const first = o.session.check('a');
+  await until(() => gives.length === 1);
+  const second = o.session.check('b');
+  await until(() => gives.length === 2);
+  const stale = s.read();
+  s.states.a = 'not_shared'; // the club took the child off
+  delete s.hooks.GET;
+  gives[0](s.read()); await first;
+  gives[1](stale); await second;
+  await until(() => o.state('a') === 'not_shared' && o.row('a').phase === 'idle');
+});
+
+live('a warning about an earlier try goes once that try is out of time', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ lateMs: 40, timeoutMs: 20 });
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.hooks.POST = () => json(409, { error: 'Not now.', reason: 'other' });
+  await o.session.choose('a', 'share', o.shown('a'));
+  await new Promise((r) => setTimeout(r, 120));
+  await o.session.resumed();
+  assert.deepEqual([o.row('a').phase, o.row('a').message], ['idle', null]);
+});

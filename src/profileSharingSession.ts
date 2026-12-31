@@ -262,6 +262,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   let seenAt = { server: Date.now(), page: performance.now() };
   const serverNow = () => seenAt.server + performance.now() - seenAt.page;
   const knownAt = new Map<string, number>();
+  /** The last read begun by the time that was known: one begun by then says nothing of which of the two is newer. */
+  const learnedAt = new Map<string, number>();
   // Rows that could not be looked into, and the last read begun by then: only one begun later settles them.
   const unsureSince = new Map<string, number>();
   const hold = (id: string, p: Pending, own: boolean) =>
@@ -379,8 +381,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const merged = read.status.children.map((c) => {
       const old = childOf(c.athleteId);
       const later = !old || c.revision > old.revision || (c.revision === old.revision && mine > (knownAt.get(c.athleteId) ?? 0));
-      if (later) knownAt.set(c.athleteId, mine);
-      else if (c.revision === old.revision && c.state !== old.state) disputed.push(c.athleteId);
+      if (old && c.revision === old.revision && c.state !== old.state && mine <= (learnedAt.get(c.athleteId) ?? 0)) disputed.push(c.athleteId);
+      if (later) { knownAt.set(c.athleteId, mine); learnedAt.set(c.athleteId, reads); }
       return later ? c : old;
     });
     // A read that a later one has overtaken still counts for what it says of each child, not for the list or the wording.
@@ -399,7 +401,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const old = childOf(c.athleteId);
       const sent = stillPending(c, byId.has(c.athleteId) ? begun : null);
       // Changed from elsewhere: what the row said about the state it had is over.
-      rows[c.athleteId] = { ...(old && old.state !== c.state ? ROW : row), phase: sent || outOfDate(c) ? 'unknown' : 'idle', pending: sent?.choice ?? null };
+      rows[c.athleteId] = { ...(old && old.state !== c.state ? ROW : row), ...(row.pending && !sent ? { message: null } : {}), phase: sent || outOfDate(c) ? 'unknown' : 'idle', pending: sent?.choice ?? null };
     }
     if (isCooling() && !view.cooling) warm();
     // Seen to change without a press of theirs: what the buttons say may have moved under the pointer.
@@ -480,9 +482,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       heardHere(sentAt(key) + mine.id);
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs, choice === 'share' ? Math.floor(mine.until - lateMs / 2) : null);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
+      // The number it made is kept first: no other tab may see the choice gone with nothing to show for it.
+      if (answer.kind === 'saved') noted(id, answer.revision);
       if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
       if (answer.kind !== 'unknown') letGo(id, (h) => h.p.id === mine.id);
-      if (answer.kind === 'saved') noted(id, answer.revision);
       if (answer.kind !== 'unknown') heardHere(sentAt(key) + mine.id);
       cool();
       if (over) {
@@ -498,6 +501,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         if (answer.revision >= Math.max(old.revision, numberOf(key)) && !disputed) {
           unsureSince.delete(id);
           knownAt.set(id, ++reads); // over any read that began before this
+          learnedAt.set(id, reads);
           show({ ...view, status: { ...view.status!, children: view.status!.children.map((c) => (c.athleteId === id ? { ...c, state: answer.state, revision: answer.revision } : c)) } });
           settle(id, null, { declined: false, reopened: false, message: null });
           tell(id, answer.state, answer.revision);
@@ -591,8 +595,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const taker = async (id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }) => {
     const read = await catchUp();
     const now = childOf(id);
-    if (!read || !now) tell(id, answer.state, answer.revision);
-    else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
+    const disputed = now && now.revision === answer.revision && now.state !== answer.state;
+    if (!read || !now) { if (!disputed) tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
   };
   const hear = (entry: string) => { void session.heard(entry); };
   onThisPage.set(hear, cardKey);
