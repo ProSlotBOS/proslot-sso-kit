@@ -2364,3 +2364,40 @@ live('what a tab writes of another club asks nothing of this one', async () => {
   for (const n of names) await o.session.heard(n, true);
   assert.equal(s.sent('GET'), before);
 });
+
+live('with no room in the browser, sharing one child does not let an older answer bring back another who is gone', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  let give;
+  s.hooks.GET = () => new Promise((r) => { const was = s.read(); give = () => r(was); });
+  const late = open({ timeoutMs: 1000 });
+  const loading = late.session.load();
+  await until(() => give);
+  s.hooks.GET = null;
+  delete s.states.a;
+  const o = open({ orgId: `club${club}` });
+  await o.session.load();
+  const real = globalThis.localStorage.setItem;
+  globalThis.localStorage.setItem = () => { throw new Error('full'); };
+  try {
+    await o.session.choose('b', 'share', o.shown('b'));
+    s.hooks.GET = () => json(500, {});
+    give(); await loading;
+  } finally { globalThis.localStorage.setItem = real; }
+  assert.deepEqual(late.view.status.children.map((c) => c.athleteId), ['b']);
+});
+
+live('an answer lost to a card that is gone is looked into by the card in its place', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let cut;
+  s.hooks.POST = (id) => new Promise((_, no) => { cut = () => { s.apply(id, 'POST'); no(new Error('cut off')); }; });
+  const sharing = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => cut);
+  o.session.end();
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  cut(); await sharing;
+  await until(() => next.view.status.children[0].state === 'shared');
+  assert.deepEqual(next.changes, [['a', 'shared']]);
+});

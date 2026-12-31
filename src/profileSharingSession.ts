@@ -199,6 +199,14 @@ function drop(name: string) {
   inPage.delete(name);
   try { store()?.removeItem(name); } catch { /* not allowed */ }
 }
+/** Makes room in the browser: this page still knows it. */
+function toPage(name: string) {
+  let text: string | null = null;
+  try { text = store()?.getItem(name) ?? null; } catch { /* not allowed */ }
+  text ??= inPage.get(name) ?? null;
+  drop(name);
+  if (text) inPage.set(name, text);
+}
 /** Throws away what is long past its time, by the server's clock: a device's can be set. */
 function tidy(now: number) {
   for (const kind of ['sent:', 'number:', 'look:', 'list:']) for (const [name, value] of entriesOf(PROFILE_SHARING_STORE + kind)) if (value.until + LITTER_MS < now) drop(name);
@@ -235,6 +243,8 @@ const onThisPage = new Map<(entry: string) => void, string>();
 /** How each card on this page tells its site, by account and club: the card that learns of a change may have nobody to tell. */
 const tellers = new Map<(id: string, state: ProfileSharingState) => boolean, string>();
 /** How each card on this page takes over what one before it had saved, by account and club. */
+/** How each card on this page is asked to look again, when one that is gone never heard what became of its choice. */
+const lookers = new Map<() => void, string>();
 const takers = new Map<(id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }, disputed: boolean) => Promise<void>, string>();
 /** How each card on this page hears which account one of them has found signed in: there is one sign-in, whatever each was drawn for. */
 const accountSeen = new Set<(uid: string | null) => void>();
@@ -379,7 +389,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     if (revision <= numberOf(keyOf(id))) return;
     const number = { revision, until: serverNow() + lateMs };
     let kept = put(at + revision, number);
-    for (const name of [lookAt(keyOf(id)), listAt(cardKey), ...instead]) if (!kept) { drop(name); kept = put(at + revision, number); }
+    for (const name of [lookAt(keyOf(id)), listAt(cardKey), ...instead]) if (!kept) { if (name === listAt(cardKey)) toPage(name); else drop(name); kept = put(at + revision, number); }
     if (kept) for (const [name, k] of entriesOf(at)) if (k.revision < revision) drop(name);
     heardHere(at + revision);
   };
@@ -590,7 +600,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       // Kept before anything is waited for, so that no other tab confirms "Do not share" meanwhile. A share nobody else would know
       // of is not sent; a stop always is.
       let known = put(sentAt(key) + mine.id, mine);
-      if (!known) { drop(lookAt(key)); drop(listAt(cardKey)); known = put(sentAt(key) + mine.id, mine); } // what was last read of them can go
+      if (!known) { drop(lookAt(key)); toPage(listAt(cardKey)); known = put(sentAt(key) + mine.id, mine); } // what was last read of them can go
       heardHere(sentAt(key) + mine.id);
       const whose = family;
       const idToken = known || choice === 'stop' ? await token() : null;
@@ -629,6 +639,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       cool();
       // For the card drawn in its place, if there is one: it may know better by now.
       const handOn = () => {
+        if (answer.kind === 'unknown') for (const [look, of] of [...lookers]) if (of === cardKey) look();
         if (answer.kind !== 'saved') return;
         const next = [...takers].find(([, of]) => of === cardKey);
         if (next) void next[0](id, choice, answer, readElsewhere); else leave(key, answer); // or for the one drawn later
@@ -789,7 +800,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */
     end() {
       over = true;
-      onThisPage.delete(hear); tellers.delete(teller); takers.delete(taker); accountSeen.delete(accountIs);
+      onThisPage.delete(hear); tellers.delete(teller); takers.delete(taker); lookers.delete(looker); accountSeen.delete(accountIs);
     },
   };
   const taker = async (id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }, elsewhere: boolean) => {
@@ -807,10 +818,12 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const disputed = elsewhere || !!look && look.revision === answer.revision && look.state !== answer.state;
     if (!now || !read) { if (disputed) leave(keyOf(id), answer); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
   };
+  const looker = () => { void catchUp(); };
   const hear = (entry: string) => { void session.heard(entry); };
   onThisPage.set(hear, cardKey);
   tellers.set(teller, cardKey);
   takers.set(taker, cardKey);
+  lookers.set(looker, cardKey);
   accountSeen.add(accountIs);
   return session;
 }
