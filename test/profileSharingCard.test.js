@@ -1892,3 +1892,18 @@ live('"shared already" is not left standing once it cannot be confirmed', async 
   await o.session.resumed();
   assert.deepEqual([o.row('a').phase, o.row('a').message], ['unknown', null]);
 });
+
+live('a token asked for before the account there was seen again is asked for once more', async () => {
+  const s = server({ a: 'not_shared' });
+  const dad = open({ uid: 'dad', getIdToken: async () => tokenFor('dad') });
+  await dad.session.load();
+  let give;
+  let asked = 0;
+  const mum = open({ timeoutMs: 1000, getIdToken: () => { asked += 1; return asked === 1 ? new Promise((r) => { give = () => r(tokenFor('mum')); }) : Promise.resolve(tokenFor('dad')); } });
+  const loading = mum.session.load();
+  await dad.session.resumed();
+  const reads = s.sent('GET');
+  give(); await loading;
+  assert.equal(mum.view.status, null);
+  assert.ok(s.sent('GET') - reads <= 1); // dad's own card at most
+});

@@ -45,6 +45,8 @@ const button: React.CSSProperties = {
 };
 /** The longest that two clicks of a double click are apart. */
 const TWICE_MS = 1500;
+/** The last click on any card's button: there is one pointer, and a card may be drawn anew between two clicks. */
+let pressed: { x: number; y: number; at: number } | null = null;
 const IDLE: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
 
 /** What a row says of where things stand. Only what the server confirmed, and nothing about what a club keeps of its own. */
@@ -84,7 +86,6 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
   latest.current = { getIdToken, onChange };
 
   // Ended as the card leaves the screen, not some time after: nothing of the last account is sent once another is shown.
-  const pressed = useRef<{ x: number; y: number; at: number } | null>(null);
   useCommitEffect(() => {
     const s = createProfileSharingSession({
       apiUrl, orgId, uid: userKey, onView: setView,
@@ -110,8 +111,8 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
   const { status, rows } = view;
   /** The second of two clicks in one place: it was meant for the button that was there, whatever is there now. */
   const again = (e: { detail: number; clientX: number; clientY: number; timeStamp: number }) => {
-    const was = pressed.current;
-    pressed.current = { x: e.clientX, y: e.clientY, at: e.timeStamp };
+    const was = pressed;
+    pressed = { x: e.clientX, y: e.clientY, at: e.timeStamp };
     return e.detail > 1 || (e.detail === 1 && !!was && e.timeStamp - was.at < TWICE_MS && Math.hypot(e.clientX - was.x, e.clientY - was.y) < 40);
   };
   if (!status || status.children.length === 0) return null;

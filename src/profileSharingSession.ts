@@ -236,6 +236,8 @@ const takers = new Map<(id: string, choice: ProfileSharingChoice, answer: { stat
 const accountSeen = new Set<(uid: string | null) => void>();
 /** That account, and how many times it has been another than before. */
 let atScreen = { uid: '', seen: 0 };
+/** How many times a card on this page was told who is, the same account or another. */
+let toldWho = 0;
 /** How many times a card on this page was told that nobody is signed in. */
 let signedOut = 0;
 /** What any card on this page last read or saved of a child: the club may take one off without a new number, and only one card see it. */
@@ -338,6 +340,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const token = async () => {
     for (let asked = 1; asked <= 3; asked += 1) {
       const before = atScreen.seen;
+      const answers = toldWho;
       const outs = signedOut;
       const idToken = await askToken();
       if (over) return null; // no longer on the page: not one to say who is
@@ -351,11 +354,12 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (signedOut !== outs) continue; // asked for before nobody was signed in, and answered after
       if (whose !== atScreen.uid) {
         // Asked for before another account was seen, and answered after: either may be the one there now, so it is asked again.
-        if (atScreen.seen !== before) { nobody(); continue; }
+        if (atScreen.seen !== before || toldWho !== answers) { nobody(); continue; }
         // Somebody else is at the screen now: another family's children are not for them to see, on this card or any other.
         atScreen = { uid: whose, seen: before + 1 };
         for (const seen of [...accountSeen]) seen(whose);
       }
+      toldWho += 1;
       return whose === uid ? idToken! : null;
     }
     return null;
@@ -717,7 +721,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (next) void next[0](id, choice, answer, elsewhere); else leftOwed.set(keyOf(id), answer.state);
       return;
     }
-    if (whose !== family) return; // somebody else has signed in: not theirs to be told
+    if (whose !== family) { leftOwed.set(keyOf(id), answer.state); return; } // signed out, or somebody else: told when this parent is back
     const now = childOf(id);
     const look = now ?? lastLook.get(keyOf(id));
     const disputed = elsewhere || !!look && look.revision === answer.revision && look.state !== answer.state;
