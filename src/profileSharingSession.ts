@@ -756,13 +756,13 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     },
 
     /** Another tab has sent a choice or seen a later one: what this card shows of that child is not known until it is read again. */
-    async heard(entry?: string | null, otherTab = false) {
+    async heard(entry?: string | null, otherTab = false, written = false) { // `written`: put there, not taken away, whatever has become of it since
       // What this page kept for itself, when the browser had no room, is older than what another tab has written since.
       if (otherTab && entry && [`${PROFILE_SHARING_STORE}look:`, `${PROFILE_SHARING_STORE}list:`].some((kind) => entry.startsWith(kind))) inPage.delete(entry);
       // Of another club, or another account: nothing here follows from it.
       if (entry && entry !== listAt(cardKey) && !['sent:', 'number:', 'look:'].some((kind) => entry.startsWith(`${PROFILE_SHARING_STORE}${kind}${cardKey.slice(0, -1)},`))) return;
       // A request another tab has seen the end of is let go, whether or not the child is on this card just now.
-      if (!over && entry) {
+      if (!over && entry && !written) {
         for (const [key, all] of held) {
           if (entry.startsWith(sentAt(key)) && !sentFor(key).some((p) => entry === sentAt(key) + p.id)) held.set(key, all.filter((h) => h.own || entry !== sentAt(key) + h.p.id));
         }
@@ -794,7 +794,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         return;
       }
       // An entry another tab took away is one it saw the end of. All of them gone at once (null) says nothing of how they ended.
-      for (const id of entry === null ? [] : view.status.children.map((c) => c.athleteId)) {
+      for (const id of entry === null || written ? [] : view.status.children.map((c) => c.athleteId)) {
         const still = new Set(sentFor(keyOf(id)).map((p) => p.id));
         letGo(id, (h) => !h.own && !still.has(h.p.id) && (entry === undefined || entry === sentAt(keyOf(id)) + h.p.id));
       }

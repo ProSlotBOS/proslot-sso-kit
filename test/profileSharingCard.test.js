@@ -2559,3 +2559,31 @@ live('a child two answers differ about is still told of, so that one with the sa
   await o.session.load();
   assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.view.doubted], [['a', 'b'], []]);
 });
+
+live('a request another tab wrote again is not taken for one it saw the end of, though the browser has been cleared since', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const tab = open({ orgId: `club${club}` });
+  await tab.session.load();
+  let give;
+  s.hooks.POST = () => new Promise((r) => { give = r; });
+  const sharing = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => give);
+  await tab.session.heard();
+  const entry = [...kept.keys()].find((k) => k.includes('sent:') && k.includes(`club${club}`));
+  assert.ok(entry);
+  const { heard } = tab.session;
+  kept.delete(entry);
+  await heard(entry, true, true);
+  await tab.session.load();
+  assert.equal(tab.view.rows.a.phase, 'unknown');
+  give(s.apply('a', 'POST')); await sharing;
+});
+
+test('two with one name cannot be told apart where a birthday is missing from either', async () => {
+  const { cannotTell } = await import('../dist/ProfileSharingCard.js');
+  const child = (born) => ({ athleteId: 'x', firstName: 'Sam', lastName: 'Lee', state: 'not_shared', revision: 0, ...(born === undefined ? {} : { born }) });
+  assert.deepEqual([[undefined, '2015'], ['2015', '2015'], [null, undefined], ['2014', '2015'], [null, '2015']].map(([a, b]) => cannotTell(child(a), child(b))), [true, true, true, false, false]);
+  assert.equal(cannotTell(child(), { ...child(), firstName: 'Ann' }), false);
+});

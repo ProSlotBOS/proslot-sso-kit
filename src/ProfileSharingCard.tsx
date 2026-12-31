@@ -79,6 +79,10 @@ const looks = (s: string) => spaced(s.normalize('NFKC').replace(/[\p{Default_Ign
 const nameOf = (c: ProfileSharingChild) => (spaced([c.firstName, c.lastName].filter(Boolean).join(' ')) || 'Your child')
   + (c.born ? `, born ${c.born}` : c.born === null ? ', no birthday on file' : '');
 
+/** Do two look the same on the card? The server says a birthday only where one answer names both, so one left out settles nothing. */
+export const cannotTell = (a: ProfileSharingChild, b: ProfileSharingChild) => looks(nameOf(a)) === looks(nameOf(b))
+  || ((a.born === undefined || b.born === undefined) && looks(nameOf({ ...a, born: undefined })) === looks(nameOf({ ...b, born: undefined })));
+
 const NOTHING_YET: ProfileSharingView = { status: null, rows: {}, cooling: false };
 
 function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: ProfileSharingCardProps & { userKey: string }) {
@@ -98,7 +102,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
     setView(NOTHING_YET); // the last session's, where the card was hidden and is shown again
     void s.load();
     // Told only of what other tabs keep, never of this one's own.
-    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(e.key, true); };
+    const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(e.key, true, e.key !== null && e.newValue !== null); };
     const onLook = () => { if (document.visibilityState === 'visible') void s.resumed(); };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onLook);
@@ -137,7 +141,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           const id = c.athleteId;
           const name = nameOf(c);
           // Two rows a parent could not tell apart: neither is shared by a guess.
-          const alike = [...status.children, ...(view.doubted ?? [])].some((o) => o !== c && looks(nameOf(o)) === looks(name));
+          const alike = [...status.children, ...(view.doubted ?? [])].some((o) => o !== c && cannotTell(o, c));
           const off = row.phase === 'saving' || view.cooling;
           const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
           // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.
