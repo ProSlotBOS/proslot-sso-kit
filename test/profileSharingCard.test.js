@@ -17,27 +17,40 @@ const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i += 1) await ne
 /** A server that holds the states, with a hook per method that may answer or break instead. */
 function server(states, hooks = {}) {
   const s = { states: { ...states }, enabled: true, wording, calls: [], hooks };
-  s.read = () => json(200, { enabled: s.enabled, wording: s.wording, children: Object.entries(s.states).map(([athleteId, state]) => ({ athleteId, firstName: 'Kid', lastName: athleteId, state, sharedAt: null })) });
-  s.apply = (id, method) => { s.states[id] = method === 'POST' ? 'shared' : 'withdrawn'; return json(200, { state: s.states[id] }); };
+  s.rev = {};
+  s.read = () => json(200, { enabled: s.enabled, wording: s.wording, children: Object.entries(s.states).map(([athleteId, state]) => ({ athleteId, firstName: 'Kid', lastName: athleteId, state, revision: s.rev[athleteId] || 0, sharedAt: null })) });
+  s.set = (id, state) => { s.states[id] = state; s.rev[id] = (s.rev[id] || 0) + 1; };
+  // As the API: the same again changes nothing, and a share made on an older choice is refused.
+  s.apply = (id, method, sent = null) => {
+    const want = method === 'POST' ? 'shared' : 'withdrawn';
+    if (s.states[id] !== want) {
+      if (want === 'shared' && sent !== null && sent !== (s.rev[id] || 0)) return json(409, { error: 'This choice has changed.', reason: 'choice_changed' });
+      s.set(id, want);
+    }
+    return json(200, { state: want, revision: s.rev[id] });
+  };
   globalThis.fetch = async (url, init = {}) => {
     const method = init.method || 'GET';
     const id = method === 'GET' ? null : decodeURIComponent(url.split('/').pop());
     s.calls.push({ method, id, url, init });
     const hook = s.hooks[method];
     if (hook) return hook(id, init);
-    return method === 'GET' ? s.read() : s.apply(id, method);
+    return method === 'GET' ? s.read() : s.apply(id, method, JSON.parse(init.body).revision);
   };
   s.sent = (method) => s.calls.filter((c) => c.method === method).length;
   return s;
 }
+let club = 0;
 function open(extra = {}) {
   const o = { view: { status: null, rows: {} }, changes: [], uid: 'mum' };
+  if (!extra.orgId) club += 1; // what one card left unanswered is another club's
   o.session = createProfileSharingSession({
-    apiUrl: 'https://api.test/', orgId: 'club1', uid: 'mum', getIdToken: async () => tokenFor(o.uid), settleMs: 0, timeoutMs: 60,
+    apiUrl: 'https://api.test/', orgId: `club${club}`, uid: 'mum', getIdToken: async () => tokenFor(o.uid), settleMs: 0, timeoutMs: 60,
     onView: (v) => { o.view = v; }, onChange: (id, state) => o.changes.push([id, state]), ...extra,
   });
   o.state = (id) => o.view.status.children.find((c) => c.athleteId === id).state;
   o.row = (id) => o.view.rows[id];
+  o.shown = (id) => ({ ...o.view.status.wording, revision: o.view.status.children.find((c) => c.athleteId === id).revision });
   return o;
 }
 const live = (name, fn) => test(name, async () => { try { await fn(); } finally { globalThis.fetch = realFetch; } });
@@ -51,9 +64,9 @@ live('reads the choice for this club with the bearer token and no cache; shows t
 });
 
 live('shows nothing when the club does not ask, on an older API, on an answer that makes no sense, or when it cannot be read', async () => {
-  const child = { athleteId: 'a', state: 'not_shared' };
+  const child = { athleteId: 'a', state: 'not_shared', revision: 0 };
   for (const answer of [json(200, { enabled: false, wording, children: [] }), json(200, { enabled: true }), json(404, {}), json(500, {}),
-    json(200, { enabled: true, wording: { ...wording, textHash: undefined }, children: [child] }), json(200, { enabled: true, wording, children: [{ ...child, state: 'maybe' }] })]) {
+    json(200, { enabled: true, wording: { ...wording, textHash: undefined }, children: [child] }), json(200, { enabled: true, wording, children: [{ ...child, state: 'maybe' }] }), json(200, { enabled: true, wording, children: [{ ...child, revision: undefined }] })]) {
     globalThis.fetch = async () => answer;
     assert.equal(await fetchProfileSharing('https://api.test', tokenFor('mum'), 'club1'), null);
   }
@@ -61,17 +74,17 @@ live('shows nothing when the club does not ask, on an older API, on an answer th
   assert.equal(await fetchProfileSharing('https://api.test', tokenFor('mum'), 'club1'), null);
 });
 
-live('a choice sends the version and hash on the screen and nothing about who the parent is', async () => {
+live('a choice sends the version, hash and choice number on the screen and nothing about who the parent is', async () => {
   const s = server({ 'kid 1': 'not_shared' });
-  assert.deepEqual(await chooseProfileSharing('https://api.test', tokenFor('mum'), 'club1', 'kid 1', 'share', wording), { kind: 'saved', state: 'shared' });
-  assert.deepEqual(await chooseProfileSharing('https://api.test', tokenFor('mum'), 'club1', 'kid 1', 'stop', wording), { kind: 'saved', state: 'withdrawn' });
-  assert.deepEqual(s.calls.map((c) => [c.method, c.url, JSON.parse(c.init.body)]), ['POST', 'DELETE'].map((m) => [m, 'https://api.test/api/profile-sharing/kid%201', { wordingVersion: 'v1', textHash: 'h1' }]));
+  assert.deepEqual(await chooseProfileSharing('https://api.test', tokenFor('mum'), 'club1', 'kid 1', 'share', { ...wording, revision: 0 }), { kind: 'saved', state: 'shared', revision: 1 });
+  assert.deepEqual(await chooseProfileSharing('https://api.test', tokenFor('mum'), 'club1', 'kid 1', 'stop', { ...wording, revision: 1 }), { kind: 'saved', state: 'withdrawn', revision: 2 });
+  assert.deepEqual(s.calls.map((c) => [c.method, c.url, JSON.parse(c.init.body)]), [['POST', 0], ['DELETE', 1]].map(([m, revision]) => [m, 'https://api.test/api/profile-sharing/kid%201', { wordingVersion: 'v1', textHash: 'h1', revision }]));
 });
 
 live('an answer that does not name the state asked for is not a yes', async () => {
-  for (const [choice, body] of [['share', {}], ['share', { state: 'withdrawn' }], ['stop', { state: 'shared' }], ['stop', null]]) {
+  for (const [choice, body] of [['share', {}], ['share', { state: 'withdrawn' }], ['stop', { state: 'shared', revision: 1 }], ['stop', null], ['share', { state: 'shared' }]]) {
     globalThis.fetch = async () => json(200, body);
-    assert.deepEqual(await chooseProfileSharing('https://api.test', tokenFor('mum'), 'club1', 'k', choice, wording), { kind: 'unknown' });
+    assert.deepEqual(await chooseProfileSharing('https://api.test', tokenFor('mum'), 'club1', 'k', choice, { ...wording, revision: 0 }), { kind: 'unknown' });
   }
 });
 
@@ -88,7 +101,7 @@ live('nothing is sent when the site has signed in someone else since the card wa
   const o = open();
   await o.session.load();
   o.uid = 'dad';
-  await o.session.choose('a', 'share', wording);
+  await o.session.choose('a', 'share', o.shown('a'));
   assert.equal(s.sent('POST'), 0);
   assert.match(o.row('a').message, /could not confirm that you are signed in/);
   assert.equal(o.state('a'), 'not_shared');
@@ -101,7 +114,7 @@ live('nothing that arrives after the card is gone is sent, shown or reported', a
   await o.session.load();
   let answer;
   s.hooks.POST = () => new Promise((r) => { answer = () => r(s.apply('a', 'POST')); });
-  const saving = o.session.choose('a', 'share', wording);
+  const saving = o.session.choose('a', 'share', o.shown('a'));
   await until(() => answer);
   o.session.end();
   const before = o.view;
@@ -116,7 +129,7 @@ live('nothing that arrives after the card is gone is sent, shown or reported', a
   await p.session.load();
   p.held = true;
   const sent = s.sent('POST');
-  const late = p.session.choose('a', 'share', wording);
+  const late = p.session.choose('a', 'share', p.shown('a'));
   p.session.end();
   give();
   await late;
@@ -128,16 +141,16 @@ live('a lost answer is looked up: done is shown as done, not done is not known, 
   const o = open();
   await o.session.load();
   s.hooks.POST = (id) => { if (id === 'a') s.apply(id, 'POST'); throw new Error('cut off'); };
-  await o.session.choose('a', 'share', wording);
+  await o.session.choose('a', 'share', o.shown('a'));
   assert.deepEqual([o.state('a'), o.row('a').phase, o.changes], ['shared', 'idle', [['a', 'shared']]]);
-  await o.session.choose('b', 'share', wording);
+  await o.session.choose('b', 'share', o.shown('b'));
   assert.equal(o.row('b').phase, 'unknown');
   assert.match(profileSharingText({ state: o.state('b') }, o.row('b'), 'Club A'), /could not confirm/);
-  await o.session.choose('b', 'stop', wording); // not from here: only the same again
+  await o.session.choose('b', 'stop', o.shown('b')); // not from here: only the same again
   assert.equal(s.sent('DELETE'), 0);
   await o.session.check('b'); // unchanged, and the first request may still be under way
   assert.equal(o.row('b').phase, 'unknown');
-  s.states.b = 'shared'; // the first one got there after all
+  s.set('b', 'shared'); // the first one got there after all
   await o.session.check('b');
   assert.deepEqual([o.state('b'), o.row('b').phase], ['shared', 'idle']);
   assert.deepEqual(o.changes.at(-1), ['b', 'shared']);
@@ -148,25 +161,25 @@ live('a save that hangs is given up on, and another child can be answered for me
   const o = open();
   await o.session.load();
   s.hooks.POST = (id) => (id === 'a' ? new Promise(() => {}) : s.apply(id, 'POST'));
-  const stuck = o.session.choose('a', 'share', wording);
-  await o.session.choose('b', 'share', wording);
+  const stuck = o.session.choose('a', 'share', o.shown('a'));
+  await o.session.choose('b', 'share', o.shown('b'));
   assert.deepEqual([o.state('b'), o.row('a').phase], ['shared', 'saving']);
   await stuck;
   assert.equal(o.row('a').phase, 'unknown');
 });
 
-live('after stopping, the next click never shares: that takes a step of its own', async () => {
+live('after stopping, the next click never shares: that takes a step of its own, and its buttons are off while a double click could reach them', async () => {
   const s = server({ a: 'shared' });
   const o = open({ settleMs: 30 });
   await o.session.load();
-  await o.session.choose('a', 'stop', wording);
-  assert.equal(o.state('a'), 'withdrawn');
+  await o.session.choose('a', 'stop', o.shown('a'));
+  assert.deepEqual([o.state('a'), o.row('a').cooling], ['withdrawn', true]);
   o.session.reopen('a');
-  await o.session.choose('a', 'share', wording);
+  await o.session.choose('a', 'share', o.shown('a'));
   assert.deepEqual([s.sent('POST'), o.row('a').reopened], [0, false]);
-  await new Promise((r) => setTimeout(r, 40));
+  await until(() => !o.row('a').cooling);
   o.session.reopen('a');
-  assert.equal(o.row('a').reopened, true);
+  assert.deepEqual([o.row('a').reopened, o.row('a').cooling], [true, true]);
   assert.equal(profileSharingText({ state: 'withdrawn' }, o.row('a'), 'Club A'), 'Sharing with Club A was stopped.');
 });
 
@@ -176,7 +189,7 @@ live('"Do not share" is confirmed with the server, and says so when the other pa
   await o.session.load();
   await o.session.decline('a');
   assert.equal(o.row('a').declined, true);
-  s.states.b = 'shared';
+  s.set('b', 'shared');
   await o.session.decline('b');
   assert.deepEqual([o.state('b'), o.row('b').declined], ['shared', false]);
   assert.match(o.row('b').message, /shared already/);
@@ -191,11 +204,11 @@ live('a refusal shows why and reads again: changed wording comes up, and a club 
   await o.session.load();
   s.wording = { ...wording, version: 'v2', textHash: 'h2' };
   s.hooks.POST = () => json(409, { error: 'This page is out of date.', reason: 'wording_changed' });
-  await o.session.choose('a', 'share', wording);
+  await o.session.choose('a', 'share', o.shown('a'));
   assert.deepEqual([o.state('a'), o.row('a').message, o.view.status.wording.textHash], ['not_shared', 'This page is out of date.', 'h2']);
   s.enabled = false;
   s.hooks.POST = () => json(409, { error: 'No.', reason: 'not_required' });
-  await o.session.choose('a', 'share', wording);
+  await o.session.choose('a', 'share', o.shown('a'));
   assert.equal(o.view.status, null);
   assert.deepEqual(o.changes, []);
 });
@@ -209,7 +222,7 @@ live('a read begun before a choice does not undo it on the screen', async () => 
   s.hooks.GET = () => new Promise((r) => { answer = () => r(old); });
   const declining = o.session.decline('b');
   await until(() => answer);
-  await o.session.choose('a', 'share', wording);
+  await o.session.choose('a', 'share', o.shown('a'));
   answer();
   await declining;
   assert.deepEqual([o.state('a'), o.row('b').declined], ['shared', true]);
@@ -220,11 +233,11 @@ live('a lost choice can be repeated, and one that can no longer be carried out s
   const o = open({ lateMs: 40 });
   await o.session.load();
   s.hooks.POST = () => { throw new Error('cut off'); };
-  await o.session.choose('a', 'share', wording);
-  await o.session.choose('b', 'share', wording);
+  await o.session.choose('a', 'share', o.shown('a'));
+  await o.session.choose('b', 'share', o.shown('b'));
   assert.deepEqual([o.row('a').phase, o.row('a').pending], ['unknown', 'share']);
   s.hooks.POST = undefined;
-  await o.session.choose('a', 'share', wording);
+  await o.session.choose('a', 'share', o.shown('a'));
   assert.deepEqual([o.state('a'), o.row('a').phase, o.row('a').pending], ['shared', 'idle', null]);
   await new Promise((r) => setTimeout(r, 50));
   await o.session.check('b');
@@ -239,7 +252,7 @@ live('a read taken during a save does not undo it', async () => {
   s.hooks.POST = () => new Promise((r) => { save = () => r(s.apply('a', 'POST')); });
   const old = s.read();
   s.hooks.GET = () => new Promise((r) => { read = () => r(old); });
-  const saving = o.session.choose('a', 'share', wording);
+  const saving = o.session.choose('a', 'share', o.shown('a'));
   await until(() => save);
   const declining = o.session.decline('b');
   await until(() => read);
@@ -252,7 +265,7 @@ live('two confirmations that cross each update their own row', async () => {
   const s = server({ a: 'not_shared', b: 'not_shared' });
   const o = open({ timeoutMs: 1000 });
   await o.session.load();
-  s.states.a = 'shared';
+  s.set('a', 'shared');
   const gives = [];
   s.hooks.GET = () => new Promise((r) => { gives.push(() => r(s.read())); });
   const first = o.session.decline('a');
@@ -264,7 +277,7 @@ live('two confirmations that cross each update their own row', async () => {
   assert.deepEqual([o.state('a'), o.row('b').declined], ['shared', true]);
   assert.match(o.row('a').message, /shared already/);
   // The other parent stops sharing; the next read of anything clears what the row said.
-  s.states.a = 'withdrawn';
+  s.set('a', 'withdrawn');
   s.hooks.GET = undefined;
   await o.session.decline('b');
   assert.deepEqual([o.state('a'), o.row('a').message], ['withdrawn', null]);
@@ -276,8 +289,8 @@ live('what is sent is the wording the button was drawn with, whatever has been r
   await o.session.load();
   s.wording = { ...wording, version: 'v2', textHash: 'h2' };
   await o.session.decline('a');
-  await o.session.choose('a', 'share', wording);
-  assert.deepEqual(JSON.parse(s.calls.find((c) => c.method === 'POST').init.body), { wordingVersion: 'v1', textHash: 'h1' });
+  await o.session.choose('a', 'share', { ...wording, revision: 0 });
+  assert.deepEqual(JSON.parse(s.calls.find((c) => c.method === 'POST').init.body), { wordingVersion: 'v1', textHash: 'h1', revision: 0 });
 });
 
 live('a sign-in that never answers is given up on, and a token that comes late sends nothing', async () => {
@@ -286,10 +299,83 @@ live('a sign-in that never answers is given up on, and a token that comes late s
   const o = open({ getIdToken: () => (held ? new Promise((r) => { give = () => r(tokenFor('mum')); }) : Promise.resolve(tokenFor('mum'))) });
   await o.session.load();
   held = true;
-  await o.session.choose('a', 'share', wording);
+  await o.session.choose('a', 'share', o.shown('a'));
   assert.equal(o.row('a').phase, 'idle');
   assert.match(o.row('a').message, /could not confirm/);
   give();
   await new Promise((r) => setTimeout(r, 5));
   assert.equal(s.sent('POST'), 0);
+});
+
+live('a first request that arrives after the parent has shared again and stopped changes nothing', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  let first;
+  s.hooks.POST = (id, init) => { first = () => s.apply(id, 'POST', JSON.parse(init.body).revision); throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  s.hooks.POST = undefined;
+  await o.session.choose('a', 'share', o.shown('a'));
+  await o.session.choose('a', 'stop', o.shown('a'));
+  assert.equal(first().status, 409);
+  assert.deepEqual([s.states.a, o.state('a'), o.row('a').phase], ['withdrawn', 'withdrawn', 'idle']);
+});
+
+live('a card taken away and put back still says that a choice is unconfirmed, for that account and club only', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  let answer;
+  s.hooks.POST = () => new Promise((r) => { answer = () => r(s.apply('a', 'POST')); });
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  o.session.end();
+  const back = open({ orgId: `club${club}` });
+  await back.session.load();
+  assert.deepEqual([back.row('a').phase, back.row('a').pending], ['unknown', 'share']);
+  const elsewhere = open();
+  await elsewhere.session.load();
+  assert.equal(elsewhere.row('a').phase, 'idle');
+  answer(); await sending;
+  await back.session.check('a');
+  assert.deepEqual([back.state('a'), back.row('a').phase], ['shared', 'idle']);
+  assert.deepEqual(o.changes, []);
+});
+
+live('a refused retry does not settle the choice before it, and what someone else did is not taken for it', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ lateMs: 20 });
+  await o.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await o.session.choose('a', 'share', o.shown('a'));
+  await new Promise((r) => setTimeout(r, 30));
+  s.hooks.POST = () => json(429, { error: 'Too many.' });
+  s.hooks.GET = () => json(500, {});
+  await o.session.choose('a', 'share', o.shown('a'));
+  assert.deepEqual([o.row('a').phase, o.row('a').message], ['unknown', 'Too many.']);
+  // The other parent shared and stopped: the lost choice can no longer be carried out, and is not reported as this parent's.
+  s.hooks.GET = undefined;
+  s.set('a', 'shared'); s.set('a', 'withdrawn');
+  await o.session.check('a');
+  assert.deepEqual([o.state('a'), o.row('a').phase, o.changes], ['withdrawn', 'idle', []]);
+});
+
+live('an older read that comes last neither hides newer news nor leaves a row saving', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  for (const old of [s.read(), json(404, {})]) {
+    const gives = [];
+    s.hooks.GET = () => new Promise((r) => { gives.push(r); });
+    const first = o.session.decline('a');
+    await until(() => gives.length === 1);
+    s.set('a', 'shared');
+    const second = o.session.decline('b');
+    await until(() => gives.length === 2);
+    gives[1](s.read()); await second;
+    gives[0](old); await first;
+    assert.equal(o.state('a'), 'shared');
+    assert.notEqual(o.row('a').phase, 'saving');
+    assert.equal(o.row('a').declined, false);
+  }
 });

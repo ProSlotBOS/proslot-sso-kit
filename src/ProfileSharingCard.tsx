@@ -43,7 +43,7 @@ const button: React.CSSProperties = {
   minHeight: 44, padding: '10px 16px', borderRadius: 8, border: `1px solid ${C.ink}`, background: '#fff', color: C.ink,
   font: 'inherit', fontSize: 14, fontWeight: 600, cursor: 'pointer',
 };
-const IDLE: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
+const IDLE: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null, cooling: false };
 
 /** What a row says of where things stand. Only what the server confirmed, and nothing about what a club keeps of its own. */
 export function profileSharingText(child: Pick<ProfileSharingChild, 'state'>, row: ProfileSharingRow, club: string): string {
@@ -101,13 +101,15 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           const row = rows[c.athleteId] || IDLE;
           const id = c.athleteId;
           const name = [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Your child';
-          const off = row.phase === 'saving';
+          const off = row.phase === 'saving' || row.cooling;
+          const shown = { version: wording.version, textHash: wording.textHash, revision: c.revision };
+          // Keyed by what it was drawn with: a press that began on other words, or before another choice, ends on no button.
           const press = (label: string, act: () => void) => (
-            <button key={label} type="button" disabled={off} aria-label={`${label}: ${name}`} onClick={act}
+            <button key={`${wording.textHash}|${c.revision}|${label}`} type="button" disabled={off} aria-label={`${label}: ${name}`} onClick={act}
               style={{ ...button, opacity: off ? 0.6 : 1, cursor: off ? 'default' : 'pointer' }}>{label}</button>
           );
-          const share = () => press(wording.agree, () => { void session.current?.choose(id, 'share', wording); });
-          const stop = () => press(wording.withdraw, () => { void session.current?.choose(id, 'stop', wording); });
+          const share = () => press(wording.agree, () => { void session.current?.choose(id, 'share', shown); });
+          const stop = () => press(wording.withdraw, () => { void session.current?.choose(id, 'stop', shown); });
           const decline = () => press(wording.decline, () => { void session.current?.decline(id); });
           const buttons = () => {
             if (row.phase === 'unknown') return [
@@ -120,13 +122,13 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
             // Asked again, "Do not share" comes first: it takes the place of the button just pressed.
             return row.reopened ? [decline(), share()] : [share(), decline()];
           };
-          const shown = buttons();
+          const choices = buttons();
           return (
             <li key={id} style={{ borderTop: `1px solid ${C.line}`, padding: '16px 0' }}>
               <div data-tracer-mask style={{ fontSize: 15, fontWeight: 600 }}>{name}</div>
               <p role="status" style={{ margin: '4px 0 0', fontSize: 14, color: C.soft }}>{profileSharingText(c, row, wording.club)}</p>
               {row.message && <p role="alert" style={{ margin: '8px 0 0', fontSize: 14, color: C.bad }}>{row.message}</p>}
-              {shown.length > 0 && <div data-tracer-mask style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>{shown}</div>}
+              {choices.length > 0 && <div data-tracer-mask style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>{choices}</div>}
             </li>
           );
         })}
