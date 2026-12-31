@@ -156,13 +156,13 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           const buttons = () => {
             if (row.phase === 'unknown') return [
               press('Check again', () => { void session.current?.check(id); }),
-              ...(row.pending === 'share' && !alike ? [share()] : []), ...(row.pending === 'stop' ? [stop()] : []),
+              ...(row.pending === 'share' && !alike && !view.unread ? [share()] : []), ...(row.pending === 'stop' ? [stop()] : []),
             ];
             if (c.state === 'already_at_club') return [];
             if (c.state === 'shared') return [stop()];
             if ((c.state === 'withdrawn' || row.declined) && !row.reopened) return [press('Change your choice', () => session.current?.reopen(id))];
             // Asked again, "Do not share" comes first: it takes the place of the button just pressed.
-            if (alike) return [];
+            if (alike || view.unread) return [];
             return row.reopened ? [decline(), share()] : [share(), decline()];
           };
           const choices = buttons();

@@ -163,6 +163,8 @@ export interface ProfileSharingView {
   cooling: boolean;
   /** Children two answers differ about, who are not shown: another with the same name cannot be told from them until that is settled. */
   doubted?: ProfileSharingChild[];
+  /** Another card has named a child this one has read nothing of, who may have the same name as one here: nobody is shared until it has. */
+  unread?: boolean;
 }
 
 const ROW: ProfileSharingRow = { phase: 'idle', pending: null, declined: false, reopened: false, message: null };
@@ -314,6 +316,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   /** The children the last answer named, and when it came. */
   let listed: { ids: Set<string>; learned: number } | null = null;
   const doubtedAt = new Map<string, number>(); // the last read begun when two were seen to differ about a child
+  const unread = new Map<string, number>(); // named by another card and never read here: the last read begun when that was seen
+  const joinedSince = (known: Set<string>) => unread.size > 0 || [...(view.status?.children ?? []), ...(view.doubted ?? [])].some((c) => !known.has(c.athleteId));
   const newestOf = (id: string) => Math.max(numberOf(keyOf(id)), lastLook.get(keyOf(id))?.revision ?? 0);
 
   /** The account a card on this page has found signed in. */
@@ -442,7 +446,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   /** Once a later number has been seen, the child is not known until a read begun after that, however long it takes. */
   const outOfDate = (child: ProfileSharingChild) => {
     if (child.revision < newestOf(child.athleteId)) unsureSince.set(child.athleteId, reads);
-    return unsureSince.has(child.athleteId);
+    return unsureSince.has(child.athleteId) || (unread.size > 0 && child.state !== 'shared');
   };
 
   const isCooling = () => (coolUntil.get(cardKey) ?? 0) > performance.now();
@@ -523,6 +527,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     // And stays off through every answer to a read begun before the two were seen to differ.
     for (const id of byId.keys()) if ((doubtedAt.get(id) ?? 0) >= mine) inDoubt.add(id); else if (newest) doubtedAt.delete(id);
     listed = { ids: new Set(byId.keys()), learned: looks };
+    for (const [id, since] of [...unread]) if (byId.has(id) || (newest && mine > since)) unread.delete(id);
+    for (const id of inDoubt) if (!byId.has(id) && !childOf(id) && !(view.doubted ?? []).some((c) => c.athleteId === id)) unread.set(id, reads);
     const status = newest ? { ...read.status, children: merged.filter((c) => !inDoubt.has(c.athleteId)) }
       : { ...view.status!, children: view.status!.children.filter((c) => !inDoubt.has(c.athleteId)).map((c) => byId.get(c.athleteId) || c) };
     if (newest) lastRead = mine;
@@ -551,7 +557,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const shown = new Set(status.children.map((c) => c.athleteId));
     const doubted = [...new Map([...(view.doubted ?? []), ...(view.status?.children ?? []), ...merged].map((c) => [c.athleteId, c])).values()]
       .filter((c) => !shown.has(c.athleteId) && (inDoubt.has(c.athleteId) || (doubtedAt.get(c.athleteId) ?? 0) >= mine));
-    show({ status, rows, cooling: isCooling(), doubted });
+    show({ status, rows, cooling: isCooling(), doubted, unread: unread.size > 0 });
     if (newest && !inDoubt.size) { put(listAt(cardKey), { revision: 0, until: serverNow(), ids: [...byId.keys()], n: Math.random() }); heardHere(listAt(cardKey)); }
     if (disputed.length || inDoubt.size) void catchUp();
     for (const c of moved) {
@@ -602,7 +608,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     /** `shown`: what the button they pressed was drawn with. It may have changed since, and the server then says so. */
     async choose(id: string, choice: ProfileSharingChoice, shown: ProfileSharingShown): Promise<void> {
       const { phase, pending } = rowOf(id);
-      if ((phase === 'unknown' && pending !== choice) || !begin(id)) return;
+      if ((phase === 'unknown' && pending !== choice) || (choice === 'share' && unread.size > 0) || !begin(id)) return;
+      const known0 = new Set([...view.status!.children, ...(view.doubted ?? [])].map((c) => c.athleteId));
       const key = keyOf(id);
       const missedBefore = missed;
       const mine: Pending = { id: `${Date.now()}-${Math.random()}`, choice, revision: shown.revision, until: serverNow() + lateMs };
@@ -621,7 +628,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         return;
       }
       // The wait may have been long (a page asleep). Past its time, or settled by another tab meanwhile, it is not sent.
-      if (serverNow() > mine.until || !sentFor(key).some((p) => p.id === mine.id)) {
+      // Nor a share once somebody else is named, who may have the same name.
+      if (serverNow() > mine.until || !sentFor(key).some((p) => p.id === mine.id) || (choice === 'share' && joinedSince(known0))) {
         drop(sentAt(key) + mine.id);
         letGo(id, (h) => h.p.id === mine.id);
         heardHere(sentAt(key) + mine.id);
@@ -774,16 +782,16 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         const gone = ids ? view.status.children.filter((c) => !ids.includes(c.athleteId)) : [];
         // Somebody new, who may have the same name as one here: nobody is shared until this card has read them too.
         const known = new Set([...view.status.children, ...(view.doubted ?? [])].map((c) => c.athleteId));
-        const added = (ids ?? []).some((id) => !known.has(id));
-        if (!gone.length && !added) return;
+        const added = (ids ?? []).filter((id) => !known.has(id));
+        if (!gone.length && !added.length) return;
         const rows = { ...view.rows };
-        if (added) for (const c of view.status.children) {
-          unsureSince.set(c.athleteId, reads);
-          if (rowOf(c.athleteId).phase !== 'saving') rows[c.athleteId] = { ...rowOf(c.athleteId), phase: 'unknown', message: null };
+        for (const id of added) unread.set(id, reads);
+        if (added.length) for (const c of view.status.children) {
+          if (outOfDate(c) && rowOf(c.athleteId).phase !== 'saving') rows[c.athleteId] = { ...rowOf(c.athleteId), phase: 'unknown', message: null };
         }
         for (const c of gone) { delete rows[c.athleteId]; unsureSince.set(c.athleteId, reads); }
         cool();
-        show({ ...view, rows, doubted: [...(view.doubted ?? []), ...gone], status: { ...view.status, children: view.status.children.filter((c) => !gone.includes(c)) } });
+        show({ ...view, rows, unread: unread.size > 0, doubted: [...(view.doubted ?? []), ...gone], status: { ...view.status, children: view.status.children.filter((c) => !gone.includes(c)) } });
         await catchUp();
         return;
       }

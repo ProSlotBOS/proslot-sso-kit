@@ -2609,3 +2609,54 @@ live('nobody is shared from a card that has not read a child another card names,
   await o.session.resumed();
   assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.view.rows.a.phase], [['a', 'b'], 'idle']);
 });
+
+live('a child named to another card while this one first reads keeps everybody from being shared, until this one has read them', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  let give;
+  s.hooks.GET = () => new Promise((r) => { const now = s.read(); give = () => r(now); });
+  const loading = o.session.load();
+  await until(() => give);
+  s.hooks.GET = null;
+  s.set('b', 'not_shared');
+  const tab = open({ orgId: `club${club}` });
+  await tab.session.load();
+  s.hooks.GET = () => json(500, {});
+  give();
+  await loading;
+  await until(() => o.view.status);
+  assert.deepEqual([o.view.unread, o.view.rows.a.phase], [true, 'unknown']);
+  await o.session.choose('a', 'share', o.shown('a'));
+  await o.session.check('a'); // which cannot be read either
+  await o.session.choose('a', 'share', o.shown('a'));
+  assert.deepEqual([s.sent('POST'), o.view.rows.a.phase], [0, 'unknown']);
+  s.hooks.GET = null;
+  await o.session.check('a');
+  assert.deepEqual([o.view.unread, o.view.status.children.length, o.view.rows.a.phase], [false, 2, 'idle']);
+});
+
+live('a share still waiting for its token is not sent once another card has named somebody new, read here or not', async () => {
+  for (const readable of [true, false]) {
+    const s = server({ a: 'not_shared' });
+    let go = null;
+    let slow = false;
+    const o = open({ getIdToken: () => (slow ? new Promise((r) => { go = () => r(tokenFor('mum')); }) : Promise.resolve(tokenFor('mum'))) });
+    await o.session.load();
+    slow = true;
+    const sharing = o.session.choose('a', 'share', o.shown('a'));
+    await until(() => go);
+    slow = false;
+    s.set('b', 'not_shared');
+    const tab = open({ orgId: `club${club}` });
+    await tab.session.load();
+    if (readable) await until(() => o.view.status.children.length === 2); else s.hooks.GET = () => json(500, {});
+    go();
+    await sharing;
+    assert.equal(s.sent('POST'), 0);
+    s.hooks.GET = null;
+    await o.session.resumed();
+    assert.deepEqual([o.view.unread, o.view.rows.a.phase], [false, 'idle']);
+    await o.session.choose('a', 'share', o.shown('a'));
+    assert.equal(s.sent('POST'), 1);
+  }
+});
