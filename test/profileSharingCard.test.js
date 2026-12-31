@@ -107,8 +107,27 @@ live('nothing is sent when the site has signed in someone else since the card wa
   o.uid = 'dad';
   await o.session.choose('a', 'share', o.shown('a'));
   assert.equal(s.sent('POST'), 0);
-  assert.match(o.row('a').message, /could not confirm that you are signed in/);
+  assert.deepEqual(o.view, { status: null, rows: {}, cooling: false }); // nor does one family's card stay up for another
+  o.uid = 'mum';
+  await o.session.resumed();
   assert.equal(o.state('a'), 'not_shared');
+  // A read on its way when that was seen is not shown either.
+  let give;
+  s.hooks.GET = () => new Promise((r) => { const now = s.read(); give = () => r(now); });
+  const looking = o.session.resumed();
+  await until(() => give);
+  o.uid = 'dad';
+  await o.session.choose('a', 'share', o.shown('a'));
+  give(); await looking;
+  assert.equal(o.view.status, null);
+  delete s.hooks.GET;
+  // Signed out, or no answer: nobody else is there, so the card stays and says so.
+  const p = open({ getIdToken: async () => p.token });
+  p.token = tokenFor('mum');
+  await p.session.load();
+  p.token = null;
+  await p.session.choose('a', 'share', p.shown('a'));
+  assert.match(p.row('a').message, /could not confirm that you are signed in/);
   assert.equal(uidOfToken('garbage'), null);
 });
 
@@ -1244,4 +1263,48 @@ live('a warning about an earlier try goes once that try is out of time', async (
   await new Promise((r) => setTimeout(r, 120));
   await o.session.resumed();
   assert.deepEqual([o.row('a').phase, o.row('a').message], ['idle', null]);
+});
+
+live('with no room left, a saved choice\'s number takes the place of the choice, so another tab still knows', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const { setItem } = globalThis.localStorage;
+  let full = false;
+  s.hooks.POST = (id) => { full = true; return s.apply(id, 'POST'); };
+  const room = () => [...kept.keys()].filter((k) => k.includes(`club${club}`)).length;
+  globalThis.localStorage.setItem = (k, v) => { if (full && !kept.has(k) && room() > 0) throw new Error('full'); setItem(k, v); };
+  try { await o.session.choose('a', 'share', o.shown('a')); } finally { globalThis.localStorage.setItem = setItem; }
+  assert.equal(o.state('a'), 'shared');
+  assert.deepEqual([...kept.keys()].filter((k) => k.includes(`club${club}`)).map((k) => k.split(':').slice(-1)[0]), ['1']);
+});
+
+live('the site is not told of a change two reads disagree about until one has settled it', async () => {
+  for (const ends of ['not_shared', 'shared']) {
+    const s = server({ a: 'not_shared', b: 'not_shared' });
+    const o = open({ timeoutMs: 1000 });
+    await o.session.load();
+    s.hooks.POST = (id) => { s.apply(id, 'POST'); throw new Error('cut off'); };
+    const gives = [];
+    s.hooks.GET = () => new Promise((r) => { gives.push(r); });
+    const saving = o.session.choose('a', 'share', o.shown('a'));
+    await until(() => gives.length === 1);
+    const other = o.session.check('b');
+    await until(() => gives.length === 2);
+    const there = s.read();
+    s.states.a = 'not_shared'; // the club took the child off, under the same number
+    const gone = s.read();
+    s.states.a = ends;
+    let settle;
+    s.hooks.GET = () => new Promise((r) => { const now = s.read(); settle = () => r(now); });
+    gives[0](gone); gives[1](there);
+    await until(() => settle);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(o.changes, []);
+    delete s.hooks.GET;
+    settle(); await saving; await other;
+    await until(() => o.row('a').phase === 'idle');
+    assert.deepEqual([o.state('a'), o.changes], [ends, ends === 'shared' ? [['a', 'shared']] : []]);
+    o.session.end();
+  }
 });

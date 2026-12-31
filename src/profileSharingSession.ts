@@ -270,6 +270,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     held.set(keyOf(id), [...(held.get(keyOf(id)) ?? []).filter((h) => h.p.id !== p.id), { p, own }]);
   const letGo = (id: string, gone: (h: Held) => boolean) => held.set(keyOf(id), (held.get(keyOf(id)) ?? []).filter((h) => !gone(h)));
 
+  /** What the site is to be told of a child once a read has settled what stands. */
+  const owed = new Map<string, ProfileSharingState>();
+  /** Up by one whenever the site turns out to have signed in someone else: no read begun before that is shown. */
+  let family = 0;
+
   const show = (next: ProfileSharingView) => { if (over) return; view = next; options.onView(view); };
   const rowOf = (id: string) => view.rows[id] || ROW;
   const setRow = (id: string, change: Partial<ProfileSharingRow>) => show({ ...view, rows: { ...view.rows, [id]: { ...rowOf(id), ...change } } });
@@ -284,7 +289,15 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const idToken = await Promise.race([
         options.getIdToken(), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
       ]);
-      return idToken && uidOfToken(idToken) === uid ? idToken : null;
+      const whose = idToken ? uidOfToken(idToken) : null;
+      if (whose && whose !== uid) {
+        // Somebody else is at the screen now: another family's children are not for them to see.
+        family += 1;
+        lastRead = 0;
+        owed.clear();
+        show(NOTHING);
+      }
+      return idToken && whose === uid ? idToken : null;
     } catch {
       return null;
     } finally {
@@ -292,18 +305,22 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     }
   };
 
-  /** The server has shown this number for the child: a read with an older one is out of date, in every tab. */
-  const noted = (id: string, revision: number) => {
+  /** The server has shown this number for the child: a read with an older one is out of date, in every tab. `instead`: an entry it takes the place of, given up for the room when the browser has none. */
+  const noted = (id: string, revision: number, instead?: string) => {
     const at = numberAt(keyOf(id));
     if (revision <= numberOf(keyOf(id))) return;
-    put(at + revision, { revision, until: serverNow() + lateMs });
-    for (const [name, k] of entriesOf(at)) if (k.revision < revision) drop(name);
+    const number = { revision, until: serverNow() + lateMs };
+    let kept = put(at + revision, number);
+    if (!kept && instead) { drop(instead); kept = put(at + revision, number); }
+    if (kept) for (const [name, k] of entriesOf(at)) if (k.revision < revision) drop(name);
     heardHere(at + revision);
   };
 
   const teller = (id: string, state: ProfileSharingState) => (options.onChange ? options.onChange(id, state) !== false : false);
   /** Tell the site of a change, once, and only of the last one known of. */
   const tell = (id: string, state: ProfileSharingState, revision: number) => {
+    if (!over && unsureSince.has(id)) { owed.set(id, state); return; } // two answers disagree: said when one has settled it
+    owed.delete(id);
     const what = `${revision}|${state}`;
     if (over || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
     told.set(keyOf(id), what);
@@ -363,10 +380,11 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   /** Read everything again. True when it could be read and there is still a card to show. */
   const refresh = async (): Promise<boolean> => {
     const mine = ++reads;
+    const whose = family;
     const idToken = await token();
     if (over || !idToken) return false;
     const read = await readProfileSharing(apiUrl, idToken, orgId, timeoutMs);
-    if (over || read.kind === 'failed') return false;
+    if (over || whose !== family || read.kind === 'failed') return false;
     const begun = read.kind === 'ok' ? read.status.now ?? Date.now() : 0;
     if (read.kind === 'ok') seenAt = { server: begun, page: performance.now() };
     if (read.kind === 'ok' && read.status.now) tidy(begun);
@@ -397,6 +415,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const row = rowOf(c.athleteId);
       if (byId.has(c.athleteId)) noted(c.athleteId, c.revision);
       if (byId.has(c.athleteId) && mine > (unsureSince.get(c.athleteId) ?? Infinity)) unsureSince.delete(c.athleteId);
+      const due = unsureSince.has(c.athleteId) ? undefined : owed.get(c.athleteId);
+      owed.delete(due ? c.athleteId : '');
+      if (due && Object.values(DONE).some((states) => states.includes(due) && states.includes(c.state))) tell(c.athleteId, c.state, c.revision);
       if (row.phase === 'saving') { rows[c.athleteId] = row; continue; } // its own request settles it
       const old = childOf(c.athleteId);
       const sent = stillPending(c, byId.has(c.athleteId) ? begun : null);
@@ -483,7 +504,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       const answer = await chooseProfileSharing(apiUrl, idToken, orgId, id, choice, shown, timeoutMs, choice === 'share' ? Math.floor(mine.until - lateMs / 2) : null);
       // Answered, whether or not there is still a card to say so. An answer is to this request only, not to another before or since.
       // The number it made is kept first: no other tab may see the choice gone with nothing to show for it.
-      if (answer.kind === 'saved') noted(id, answer.revision);
+      if (answer.kind === 'saved') noted(id, answer.revision, sentAt(key) + mine.id);
       if (answer.kind !== 'unknown') drop(sentAt(key) + mine.id);
       if (answer.kind !== 'unknown') letGo(id, (h) => h.p.id === mine.id);
       if (answer.kind !== 'unknown') heardHere(sentAt(key) + mine.id);
