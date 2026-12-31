@@ -666,6 +666,14 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         return;
       }
       const ok = await refresh();
+      if (over) return;
+      if (!ok && whose === family && answer.kind === 'refused' && answer.reason === 'not_found' && view.status) {
+        // The server knows no such child of theirs: not shown until a read says otherwise.
+        const rows = { ...view.rows };
+        delete rows[id];
+        show({ ...view, rows, status: { ...view.status, children: view.status.children.filter((c) => c.athleteId !== id) } });
+        return;
+      }
       const now = childOf(id)?.state;
       if (ok && now && DONE[choice].includes(now)) {
         settle(id, seenAt.server, { declined: false, reopened: false, message: null });

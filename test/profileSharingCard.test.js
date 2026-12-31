@@ -2302,3 +2302,13 @@ live('an account whose id is not plain letters is known by its own id', async ()
   assert.equal(o.state('a'), 'not_shared');
   assert.equal(s.sent('GET'), 1);
 });
+
+live('a child the server says is not theirs is taken off, though the list cannot be read', async () => {
+  const s = server({ a: 'not_shared', b: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  s.hooks.POST = () => json(404, { error: 'Not found', reason: 'not_found' });
+  s.hooks.GET = () => json(500, {});
+  await o.session.choose('a', 'share', o.shown('a'));
+  assert.deepEqual([o.view.status.children.map((c) => c.athleteId), o.row('a')], [['b'], undefined]);
+});
