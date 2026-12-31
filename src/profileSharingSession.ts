@@ -730,8 +730,8 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       // It could not be read, and much may have changed: nothing is said of any child until it can.
       const rows = { ...view.rows };
       for (const c of view.status.children) {
+        unsureSince.set(c.athleteId, reads); // nor by a read from before this, which one being saved may be waiting for
         if (rowOf(c.athleteId).phase === 'saving') continue;
-        unsureSince.set(c.athleteId, reads);
         rows[c.athleteId] = { ...rowOf(c.athleteId), phase: 'unknown', message: null };
       }
       show({ ...view, rows });

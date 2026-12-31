@@ -2454,3 +2454,23 @@ live('an answer lost to a card that goes while it looks into it is looked into b
   await until(() => next.changes.length === 1);
   assert.deepEqual(next.changes, [['a', 'shared']]);
 });
+
+live('a read begun before the page was left does not settle a stop once a look at coming back has failed', async () => {
+  const s = server({ a: 'shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  let give;
+  s.hooks.GET = () => new Promise((r) => { give = r; });
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  s.hooks.DELETE = () => { throw new Error('cut off'); };
+  const stopping = o.session.choose('a', 'stop', o.shown('a'));
+  await until(() => give);
+  const old = give;
+  s.set('a', 'withdrawn');
+  const before = s.read();
+  s.hooks.GET = () => json(500, {});
+  const back = o.session.resumed();
+  await new Promise((r) => setTimeout(r, 5));
+  old(before); await stopping; await back;
+  assert.equal(o.view.rows.a.phase, 'unknown');
+});

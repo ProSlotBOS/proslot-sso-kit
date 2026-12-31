@@ -79,8 +79,10 @@ const looks = (s: string) => spaced(s.normalize('NFKC').replace(/[\p{Default_Ign
 const nameOf = (c: ProfileSharingChild) => (spaced([c.firstName, c.lastName].filter(Boolean).join(' ')) || 'Your child')
   + (c.born ? `, born ${c.born}` : c.born === null ? ', no birthday on file' : '');
 
+const NOTHING_YET: ProfileSharingView = { status: null, rows: {}, cooling: false };
+
 function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: ProfileSharingCardProps & { userKey: string }) {
-  const [view, setView] = useState<ProfileSharingView>({ status: null, rows: {}, cooling: false });
+  const [view, setView] = useState<ProfileSharingView>(NOTHING_YET);
   const session = useRef<ReturnType<typeof createProfileSharingSession> | null>(null);
   const latest = useRef({ getIdToken, onChange }); // usually inline arrows
   latest.current = { getIdToken, onChange };
@@ -93,6 +95,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
       onChange: (athleteId, state) => { if (!latest.current.onChange) return false; latest.current.onChange(athleteId, state); },
     });
     session.current = s;
+    setView(NOTHING_YET); // the last session's, where the card was hidden and is shown again
     void s.load();
     // Told only of what other tabs keep, never of this one's own.
     const onStorage = (e: StorageEvent) => { if (e.key === null || e.key.startsWith(PROFILE_SHARING_STORE)) void s.heard(e.key, true); };
