@@ -727,12 +727,12 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
 
     /** The page is looked at again, after any time asleep or behind another: read it again. */
     async resumed() {
-      if (!over && !view.status && lastRead === 0) { // the first read failed, or is still on its way
-        if (!(await catchUp()) && lastRead === 0) { missed += 1; missedAt = reads; }
+      if (over || (!view.status && lastRead !== 0)) return;
+      if (await catchUp() || over) return;
+      if (!view.status) { // the first read failed, or is still on its way
+        if (lastRead === 0) { missed += 1; missedAt = reads; }
         return;
       }
-      if (over || !view.status) return;
-      if (await catchUp() || over || !view.status) return;
       // It could not be read, and much may have changed: nothing is said of any child until it can.
       missed += 1;
       const rows = { ...view.rows };
@@ -750,6 +750,12 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (otherTab && entry && [`${PROFILE_SHARING_STORE}look:`, `${PROFILE_SHARING_STORE}list:`].some((kind) => entry.startsWith(kind))) inPage.delete(entry);
       // Of another club, or another account: nothing here follows from it.
       if (entry && entry !== listAt(cardKey) && !['sent:', 'number:', 'look:'].some((kind) => entry.startsWith(`${PROFILE_SHARING_STORE}${kind}${cardKey.slice(0, -1)},`))) return;
+      // Nothing is on this card yet: a request another tab has seen the end of is let go all the same.
+      if (!over && !view.status && entry) {
+        for (const [key, all] of held) {
+          if (entry.startsWith(sentAt(key)) && !sentFor(key).some((p) => entry === sentAt(key) + p.id)) held.set(key, all.filter((h) => h.own || entry !== sentAt(key) + h.p.id));
+        }
+      }
       if (over || !view.status) return;
       if (entry === listAt(cardKey)) {
         // Named no longer: off this card until a read of its own says.

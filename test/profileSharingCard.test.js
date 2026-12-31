@@ -2507,3 +2507,18 @@ live('a save answered after a look at coming back has failed is not said before 
   assert.equal(o.view.rows.a.phase, 'unknown');
   assert.deepEqual(o.changes, []);
 });
+
+live('a first read that comes in just before a look at coming back fails is not taken as known', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  const gives = [];
+  s.hooks.GET = () => new Promise((r) => { gives.push(r); });
+  const first = o.session.load();
+  await until(() => gives.length === 1);
+  const before = s.read();
+  const back = o.session.resumed();
+  await until(() => gives.length === 2);
+  gives[0](before); await first;
+  gives[1](json(500, {})); await back;
+  assert.equal(o.view.rows.a.phase, 'unknown');
+});
