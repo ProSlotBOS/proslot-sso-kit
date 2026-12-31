@@ -1002,3 +1002,41 @@ live('a card drawn anew counts an unanswered share though the browser no longer 
   await next.session.check('a');
   await until(() => beside.state('a') === 'shared' && beside.row('a').phase === 'idle');
 });
+
+live('a device clock set forward does not lengthen the time a share is given', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open();
+  await o.session.load();
+  const now = Date.now;
+  Date.now = () => now() + 60 * 60_000;
+  try { await o.session.choose('a', 'share', o.shown('a')); } finally { Date.now = now; }
+  assert.ok(JSON.parse(s.calls.find((c) => c.method === 'POST').init.body).before < realNow() + 10 * 60_000);
+});
+
+live('an old state with the same number does not settle another tab\'s share', async () => {
+  const s = server({ a: 'shared' });
+  const o = open();
+  await o.session.load();
+  s.states.a = 'not_shared'; // the club took the child off its list: no choice, so no new number
+  const tab = await anotherTab();
+  await tab.session.load();
+  s.hooks.POST = () => { throw new Error('cut off'); };
+  await tab.session.choose('a', 'share', tab.shown('a'));
+  await o.session.heard([...kept.keys()].find((k) => k.includes(':sent:')));
+  assert.deepEqual([o.row('a').phase, [...kept.keys()].filter((k) => k.includes(':sent:')).length], ['unknown', 1]);
+});
+
+live('a card with nobody to tell leaves the telling to the one beside it', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const mute = open({ orgId: `club${club}`, onChange: () => false });
+  await mute.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const sending = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => answer);
+  await mute.session.check('a');
+  answer(); await sending;
+  assert.deepEqual(o.changes, [['a', 'shared']]);
+});

@@ -233,7 +233,8 @@ export interface ProfileSharingSessionOptions {
   uid: string;
   getIdToken: () => Promise<string | null | undefined>;
   onView: (view: ProfileSharingView) => void;
-  onChange?: (athleteId: string, state: ProfileSharingState) => void;
+  /** False when there was nobody to tell. */
+  onChange?: (athleteId: string, state: ProfileSharingState) => void | boolean;
   timeoutMs?: number;
   settleMs?: number;
   lateMs?: number;
@@ -247,9 +248,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   // Reads are numbered as they begin. What is known of a child is replaced by a later choice, or by a later look at the same one.
   let reads = 0;
   let lastRead = 0;
-  // The server's time, as near as can be told and never early: a device's clock can be set, and a page's stops while it sleeps.
-  let seenAt = { server: Date.now(), page: performance.now(), device: Date.now() };
-  const serverNow = () => seenAt.server + Math.max(performance.now() - seenAt.page, Date.now() - seenAt.device);
+  // The server's time, as near as can be told and never late: nobody can set the page's clock, which may stop while it sleeps. A
+  // share given too little time for that is refused and can be made again.
+  let seenAt = { server: Date.now(), page: performance.now() };
+  const serverNow = () => seenAt.server + performance.now() - seenAt.page;
   const knownAt = new Map<string, number>();
   // Rows that could not be looked into, and the last read begun by then: only one begun later settles them.
   const unsureSince = new Map<string, number>();
@@ -291,7 +293,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const what = `${revision}|${state}`;
     if (over || revision < numberOf(keyOf(id)) || told.get(keyOf(id)) === what) return;
     told.set(keyOf(id), what);
-    options.onChange?.(id, state);
+    if (options.onChange?.(id, state) === false) told.delete(keyOf(id)); // another card on the page may have someone to tell
   };
 
   /**
@@ -309,7 +311,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     }
     for (const h of held.get(key) ?? []) {
       const { p } = h;
-      const settled = child.revision > p.revision || (child.revision === p.revision && DONE[p.choice].includes(child.state))
+      const settled = child.revision > p.revision || (readAt !== null && child.revision === p.revision && DONE[p.choice].includes(child.state))
         || (readAt !== null && readAt > p.until);
       if (!settled) { if (!last || p.until >= last.until) last = p; continue; }
       letGo(child.athleteId, (x) => x === h);
@@ -349,7 +351,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     const read = await readProfileSharing(apiUrl, idToken, orgId, timeoutMs);
     if (over || read.kind === 'failed') return false;
     const begun = read.kind === 'ok' ? read.status.now ?? Date.now() : 0;
-    if (read.kind === 'ok') seenAt = { server: begun, page: performance.now(), device: Date.now() };
+    if (read.kind === 'ok') seenAt = { server: begun, page: performance.now() };
     const newest = mine > lastRead;
     if (read.kind === 'off') {
       if (newest) { lastRead = mine; show(NOTHING); }

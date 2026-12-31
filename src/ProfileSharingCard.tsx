@@ -83,7 +83,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
     const s = createProfileSharingSession({
       apiUrl, orgId, uid: userKey, onView: setView,
       getIdToken: () => latest.current.getIdToken(),
-      onChange: (athleteId, state) => latest.current.onChange?.(athleteId, state),
+      onChange: (athleteId, state) => { if (!latest.current.onChange) return false; latest.current.onChange(athleteId, state); },
     });
     session.current = s;
     void s.load();
@@ -135,7 +135,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
           const buttons = () => {
             if (row.phase === 'unknown') return [
               press('Check again', () => { void session.current?.check(id); }),
-              ...(row.pending === 'share' ? [share()] : []), ...(row.pending === 'stop' ? [stop()] : []),
+              ...(row.pending === 'share' && !alike ? [share()] : []), ...(row.pending === 'stop' ? [stop()] : []),
             ];
             if (c.state === 'already_at_club') return [];
             if (c.state === 'shared') return [stop()];
@@ -149,7 +149,7 @@ function OneFamilysCard({ apiUrl, orgId, userKey, getIdToken, onChange }: Profil
             <li key={id} style={{ borderTop: `1px solid ${C.line}`, padding: '16px 0' }}>
               <div data-tracer-mask style={{ fontSize: 15, fontWeight: 600 }}>{name}</div>
               <p role="status" style={{ margin: '4px 0 0', fontSize: 14, color: C.soft }}>{profileSharingText(c, row, wording.club)}</p>
-              {alike && choices.length === 0 && <p style={{ margin: '8px 0 0', fontSize: 14, color: C.soft }}>Another of your profiles has the same name and birthday. Ask {wording.club} which is which before you share one.</p>}
+              {alike && c.state !== 'shared' && c.state !== 'already_at_club' && <p style={{ margin: '8px 0 0', fontSize: 14, color: C.soft }}>Another of your profiles has the same name and birthday. Ask {wording.club} which is which before you share one.</p>}
               {row.message && <p role="alert" style={{ margin: '8px 0 0', fontSize: 14, color: C.bad }}>{row.message}</p>}
               {choices.length > 0 && <div data-tracer-mask style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>{choices}</div>}
             </li>
