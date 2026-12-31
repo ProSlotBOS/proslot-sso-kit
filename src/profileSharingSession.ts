@@ -231,11 +231,13 @@ const onThisPage = new Map<(entry: string) => void, string>();
 /** How each card on this page tells its site, by account and club: the card that learns of a change may have nobody to tell. */
 const tellers = new Map<(id: string, state: ProfileSharingState) => boolean, string>();
 /** How each card on this page takes over what one before it had saved, by account and club. */
-const takers = new Map<(id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }) => Promise<void>, string>();
+const takers = new Map<(id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }, disputed: boolean) => Promise<void>, string>();
 /** How each card on this page hears which account one of them has found signed in: there is one sign-in, whatever each was drawn for. */
 const accountSeen = new Set<(uid: string) => void>();
 /** That account, and how many times it has been another than before. */
 let atScreen = { uid: '', seen: 0 };
+/** How many times a card on this page was told that nobody is signed in. */
+let signedOut = 0;
 /** What any card on this page last read or saved of a child: the club may take one off without a new number, and only one card see it. */
 const lastLook = new Map<string, { state: ProfileSharingState; revision: number; learned: number }>();
 /** Every read and saved choice on this page, numbered as it begins: a read begun before another ended says nothing of which is newer. */
@@ -315,14 +317,15 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     for (const seen of [...accountSeen]) seen('');
     accountIs('');
   };
-  const askToken = async () => {
+  /** Null: nobody is signed in. Undefined: it could not be told, or not in time. */
+  const askToken = async (): Promise<string | null | undefined> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        options.getIdToken(), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
-      ]) || null;
+        options.getIdToken().then((t) => t || null), new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), timeoutMs); }),
+      ]);
     } catch {
-      return null;
+      return undefined;
     } finally {
       clearTimeout(timer);
     }
@@ -331,10 +334,13 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
   const token = async () => {
     for (let asked = 1; asked <= 3; asked += 1) {
       const before = atScreen.seen;
+      const outs = signedOut;
       const idToken = await askToken();
       if (over) return null; // no longer on the page: not one to say who is
       const whose = idToken ? uidOfToken(idToken) : null;
+      if (idToken === null) signedOut += 1;
       if (!whose) return null;
+      if (signedOut !== outs) continue; // asked for before nobody was signed in, and answered after
       if (whose !== atScreen.uid) {
         // Asked for before another account was seen, and answered after: either may be the one there now, so it is asked again.
         if (atScreen.seen !== before) { nobody(); continue; }
@@ -342,7 +348,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         atScreen = { uid: whose, seen: before + 1 };
         for (const seen of [...accountSeen]) seen(whose);
       }
-      return whose === uid ? idToken : null;
+      return whose === uid ? idToken! : null;
     }
     return null;
   };
@@ -563,12 +569,9 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
       if (answer.kind !== 'unknown') letGo(id, (h) => h.p.id === mine.id);
       if (answer.kind !== 'unknown') heardHere(sentAt(key) + mine.id);
       cool();
-      if (over) {
-        // For the card drawn in its place, if there is one: it may know better by now.
-        const next = [...takers].find(([, of]) => of === cardKey);
-        if (answer.kind === 'saved' && next) void next[0](id, choice, answer);
-        return;
-      }
+      // For the card drawn in its place, if there is one: it may know better by now.
+      const handOn = () => { if (answer.kind === 'saved') void [...takers].find(([, of]) => of === cardKey)?.[0](id, choice, answer, readElsewhere); };
+      if (over) { handOn(); return; }
       const old = childOf(id);
       if (answer.kind === 'saved' && old) {
         // The club may have taken the child off since, which makes no new number: a read that says otherwise is asked again.
@@ -586,6 +589,7 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
         } else {
           // Somebody has chosen again since, here or in another tab: what stands now is the server's to say.
           const seen = await refresh();
+          if (over) { handOn(); return; }
           const now = childOf(id);
           if (seen && now && DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
           if (!seen) owed.set(id, answer.state); // said once a read has settled it
@@ -607,8 +611,10 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     async decline(id: string) {
       if (rowOf(id).phase === 'unknown' || !begin(id)) return;
       if (!(await refresh())) { settle(id, null, { phase: 'unknown' }); return; }
-      const now = childOf(id)?.state;
-      if (now === 'shared') settle(id, seenAt.server, { declined: false, reopened: false, message: 'This profile is shared already. Stop sharing to end that.' });
+      const child = childOf(id);
+      const now = child?.state;
+      if (child && outOfDate(child)) settle(id, seenAt.server); // another tab has changed it meanwhile
+      else if (now === 'shared') settle(id, seenAt.server, { declined: false, reopened: false, message: 'This profile is shared already. Stop sharing to end that.' });
       else settle(id, seenAt.server, { declined: now !== 'already_at_club', reopened: false });
     },
 
@@ -671,13 +677,13 @@ export function createProfileSharingSession(options: ProfileSharingSessionOption
     /** The account, club or view on the screen is another now: nothing that arrives later is shown or reported. */
     end() { over = true; onThisPage.delete(hear); tellers.delete(teller); takers.delete(taker); accountSeen.delete(accountIs); },
   };
-  const taker = async (id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }) => {
+  const taker = async (id: string, choice: ProfileSharingChoice, answer: { state: ProfileSharingState; revision: number }, elsewhere: boolean) => {
     const whose = family;
     const read = await catchUp();
     if (whose !== family) return; // somebody else has signed in: not theirs to be told
     const now = childOf(id);
     const look = now ?? lastLook.get(keyOf(id));
-    const disputed = look && look.revision === answer.revision && look.state !== answer.state;
+    const disputed = elsewhere || !!look && look.revision === answer.revision && look.state !== answer.state;
     if (!read || !now) { if (disputed) owed.set(id, answer.state); else tell(id, answer.state, answer.revision); } else if (DONE[choice].includes(now.state)) tell(id, now.state, now.revision);
   };
   const hear = (entry: string) => { void session.heard(entry); };

@@ -1676,3 +1676,80 @@ live('an old read is known for one when the browser has let go of what it kept',
   old(); await loading;
   assert.equal(beside.row('a').phase, 'unknown');
 });
+
+live('a choice waiting for the sign-in is not sent once another card has found nobody signed in', async () => {
+  const s = server({ a: 'not_shared' });
+  let give;
+  let there = tokenFor('mum');
+  let hold = false;
+  const o = open({ timeoutMs: 1000, getIdToken: () => (hold ? new Promise((r) => { give = () => { hold = false; r(tokenFor('mum')); }; }) : Promise.resolve(there)) });
+  await o.session.load();
+  hold = true;
+  const saving = o.session.choose('a', 'share', o.shown('a'));
+  await until(() => give);
+  there = null;
+  const beside = open({ orgId: `club${club}`, getIdToken: async () => there });
+  await beside.session.load();
+  give(); await saving;
+  assert.equal(s.sent('POST'), 0);
+});
+
+live('a save another tab had read past is not told by the card drawn in its place until it can be read', async () => {
+  const s = server({ a: 'not_shared' });
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  const tab = await anotherTab();
+  await tab.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const late = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  s.states.a = 'not_shared';
+  await tab.session.resumed();
+  first.session.end();
+  s.hooks.GET = () => json(500, {});
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  answer(); await late;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(next.changes, []);
+});
+
+live('a save looked at again as its card is replaced is told by the next one', async () => {
+  const s = server({ a: 'not_shared' });
+  const first = open({ timeoutMs: 1000 });
+  await first.session.load();
+  let answer;
+  s.hooks.POST = (id) => new Promise((r) => { const done = s.apply(id, 'POST'); answer = () => r(done); });
+  const saving = first.session.choose('a', 'share', first.shown('a'));
+  await until(() => answer);
+  await first.session.resumed();
+  let read;
+  s.hooks.GET = () => new Promise((r) => { read = () => r(s.read()); });
+  answer();
+  await until(() => read);
+  first.session.end();
+  s.hooks.GET = null;
+  const next = open({ orgId: `club${club}` });
+  await next.session.load();
+  read(); await saving;
+  await until(() => next.changes.length === 1);
+  assert.deepEqual([first.changes, next.changes], [[], [['a', 'shared']]]);
+});
+
+live('"Do not share" says nothing of a state another tab has ended meanwhile', async () => {
+  const s = server({ a: 'not_shared' });
+  const o = open({ timeoutMs: 1000 });
+  await o.session.load();
+  const tab = await anotherTab();
+  s.set('a', 'shared');
+  await tab.session.load();
+  let old;
+  s.hooks.GET = () => new Promise((r) => { const seen = s.read(); old = () => r(seen); });
+  const declining = o.session.decline('a');
+  await until(() => old);
+  s.hooks.GET = null;
+  await tab.session.choose('a', 'stop', tab.shown('a'));
+  old(); await declining;
+  assert.deepEqual([o.row('a').phase, o.row('a').message], ['unknown', null]);
+});
