@@ -201,7 +201,10 @@ export function createProfileSharingSession({
 
   /** A token for this account, or null. */
   const token = async () => {
-    const t = await Promise.resolve().then(getIdToken).catch(() => null);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }); // else no button would work again
+    const t = await Promise.race([late, Promise.resolve().then(getIdToken).catch(() => null)]);
+    clearTimeout(timer);
     return t && !ended && uidOfToken(t) === uid ? t : null;
   };
 
@@ -209,6 +212,7 @@ export function createProfileSharingSession({
   async function read(): Promise<boolean> {
     const mine = (reads += 1);
     const idToken = await token();
+    const began = performance.now(); // what it says is at least this new
     const got = idToken ? await readProfileSharing(apiUrl, idToken, orgId, timeoutMs) : { kind: 'failed' as const };
     if (ended || mine !== reads) return false; // a later read answers instead
     if (got.kind === 'failed') return false;
@@ -221,7 +225,9 @@ export function createProfileSharingSession({
       // Another choice has been made since: what was on the row was about the one before.
       if (before && (before.revision !== c.revision || before.state !== c.state)) delete rows[c.athleteId];
       // Nothing came of it, and nothing can any more.
-      else if (rows[c.athleteId]?.unsure && readAt >= (lateUntil.get(c.athleteId) ?? 0)) rows[c.athleteId] = { ...ROW, message: 'Your last choice was not saved.' };
+      else if (rows[c.athleteId]?.unsure && began >= (lateUntil.get(c.athleteId) ?? 0)) rows[c.athleteId] = {
+        ...ROW, message: rows[c.athleteId].unsure === 'stop' ? 'We could not confirm that sharing was stopped. Press again if it still says shared.' : 'Your last choice was not saved.',
+      };
     }
     show({ status: got.status, rows });
     for (const c of got.status.children) {

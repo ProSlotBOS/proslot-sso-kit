@@ -200,6 +200,23 @@ live('cut off with nothing to show for it: not said to be saved or refused until
   assert.deepEqual([o.child('a').state, o.row('a').unsure], ['shared', null]);
 });
 
+live('a stop that was cut off is not said to have failed, and a site that never gives a token does not lock the card', async () => {
+  const s = server({ a: 'not_shared' });
+  let give = async () => tokenFor('mum');
+  const o = await open({ getIdToken: () => give() });
+  await o.press('a', 'share');
+  s.hooks.DELETE = () => { throw new Error('connection lost'); };
+  await o.press('a', 'stop');
+  assert.match(o.row('a').message, /could not confirm that sharing was stopped/);
+  delete s.hooks.DELETE;
+  give = () => new Promise(() => {});
+  await o.press('a', 'stop');
+  assert.deepEqual([o.view.busy, s.sent('DELETE')], [false, 1]);
+  give = async () => tokenFor('mum');
+  await o.press('a', 'stop');
+  assert.equal(o.child('a').state, 'withdrawn');
+});
+
 live('a check that fails leaves what was known, and says so', async () => {
   const s = server({ a: 'not_shared' }, { POST: () => json(503, {}) });
   const o = await open();
