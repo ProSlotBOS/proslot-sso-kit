@@ -61,7 +61,7 @@ export type { ProfileSharingCardProps } from './ProfileSharingCard.js';
 export { fetchProfileSharing } from './profileSharingSession.js';
 export type { ProfileSharingStatus, ProfileSharingChild, ProfileSharingState, ProfileSharingWording } from './profileSharingSession.js';
 export { PasskeyGate, fetchPasskeyStatus, isPasskeyRefusal } from './PasskeyGate.js';
-export type { PasskeyGateProps, PasskeyStatus } from './PasskeyGate.js';
+export type { PasskeyGateProps, PasskeyPrompt, PasskeyStatus } from './PasskeyGate.js';
 export type { OnboardingFlowProps, OnboardingStep, OnboardingStepContext } from './OnboardingFlow.js';
 export { SignInLostNotice, reportSignInLost, clearSignInLost, isSignInLost, onSignInLostChange } from './SignInLost.js';
 export type { SignInLostNoticeProps } from './SignInLost.js';
