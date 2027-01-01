@@ -57,7 +57,7 @@ export { OnboardingFlow } from './OnboardingFlow.js';
 export { LegalGate, fetchLegalStatus, recordLegalAcceptance } from './LegalGate.js';
 export type { LegalGateProps, LegalStatus, LegalDocument } from './LegalGate.js';
 export { PasskeyGate, fetchPasskeyStatus, isPasskeyRefusal } from './PasskeyGate.js';
-export type { PasskeyGateProps, PasskeyStatus } from './PasskeyGate.js';
+export type { PasskeyGateProps, PasskeyPrompt, PasskeyStatus } from './PasskeyGate.js';
 export type { OnboardingFlowProps, OnboardingStep, OnboardingStepContext } from './OnboardingFlow.js';
 export { SignInLostNotice, reportSignInLost, clearSignInLost, isSignInLost, onSignInLostChange } from './SignInLost.js';
 export type { SignInLostNoticeProps } from './SignInLost.js';

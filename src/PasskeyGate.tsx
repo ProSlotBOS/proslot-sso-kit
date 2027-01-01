@@ -122,6 +122,27 @@ function friendly(err: unknown): string {
   return e?.message || 'Something went wrong. Try again.';
 }
 
+/**
+ * What the prompt shows and does, for a site that draws it itself (`renderPrompt`). The gate keeps the checks, the
+ * passkey calls and the words; the site only lays them out, and has to show every part that is set.
+ */
+export interface PasskeyPrompt {
+  /** True when the person has no passkey yet and is asked to set one up. */
+  firstTime: boolean;
+  title: string;
+  message: string;
+  /** Set when something went wrong, or this browser has no passkeys: show each in an alert. */
+  alerts: string[];
+  /** Set when the first passkey needs a fresh sign-in; the button then signs in again. */
+  note: string | null;
+  busy: boolean;
+  actionLabel: string;
+  actionDisabled: boolean;
+  onAction: () => void;
+  onSignOut: () => void;
+  help?: string;
+}
+
 export interface PasskeyGateProps {
   apiUrl: string;
   /**
@@ -144,12 +165,16 @@ export interface PasskeyGateProps {
   help?: string;
   /** Button colour. */
   accent?: string;
+  /** Draws the prompt in the site's own look. Left out, the gate draws its own. */
+  renderPrompt?: (prompt: PasskeyPrompt) => React.ReactNode;
+  /** Shown for the moment the status is being read. Left out, a small spinner. */
+  checkingScreen?: React.ReactNode;
   children?: React.ReactNode;
 }
 
 const C = { ink: '#121211', soft: '#6b675d', line: '#e8e4dc', bg: '#f4f2ec', error: '#b91c1c', errorBg: '#fef2f2' };
 
-export function PasskeyGate({ apiUrl, org, appName, userKey, getIdToken, onSignOut, onSignInAgain, reason, help, accent = C.ink, children }: PasskeyGateProps) {
+export function PasskeyGate({ apiUrl, org, appName, userKey, getIdToken, onSignOut, onSignInAgain, reason, help, accent = C.ink, renderPrompt, checkingScreen, children }: PasskeyGateProps) {
   const [status, setStatus] = useState<PasskeyStatus | null>(null);
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -217,6 +242,7 @@ export function PasskeyGate({ apiUrl, org, appName, userKey, getIdToken, onSignO
   // Signed out: the page decides (it sends a visitor to sign in).
   if (!userKey) return <>{children}</>;
   if (!checked) {
+    if (checkingScreen !== undefined) return <>{checkingScreen}</>;
     return (
       <div aria-busy="true" style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: C.bg }}>
         <div style={{ width: 36, height: 36, borderRadius: '50%', border: `3px solid ${C.line}`, borderTopColor: accent, animation: 'proslot-pk-spin .8s linear infinite' }} />
@@ -228,6 +254,31 @@ export function PasskeyGate({ apiUrl, org, appName, userKey, getIdToken, onSignO
 
   const supported = browserSupportsWebAuthn();
   const firstTime = !status.enrolled;
+  const title = firstTime ? 'Set up a passkey' : 'Confirm it’s you';
+  const message = firstTime
+    ? reason || `${appName}’s admin pages hold families’ information, so each sign-in is confirmed with a passkey. Use Face ID, Touch ID, or your phone’s fingerprint or PIN. Nothing is typed.`
+    : `Use your passkey (Face ID, Touch ID, or your phone’s fingerprint or PIN) to continue. You’ll be asked again after ${status.maxAgeHours} hours or when you next sign in.`;
+  const unsupported = 'This browser can’t use passkeys. Open this page in Safari, Chrome or Edge.';
+  const freshSignIn = 'For safety, setting up your first passkey needs a fresh sign-in.';
+  const actionLabel = busy ? 'Waiting for your passkey…' : firstTime ? 'Set up passkey' : 'Use passkey';
+  const act = () => { void run(firstTime ? 'enroll' : 'verify'); };
+
+  if (renderPrompt) {
+    return (
+      <>
+        {renderPrompt({
+          firstTime, title, message, busy, help,
+          alerts: [...(supported ? [] : [unsupported]), ...(error ? [error] : [])],
+          note: needsFreshSignIn ? freshSignIn : null,
+          actionLabel: needsFreshSignIn ? 'Sign in again' : actionLabel,
+          actionDisabled: needsFreshSignIn ? false : busy || !supported,
+          onAction: needsFreshSignIn ? () => { void onSignInAgain(); } : act,
+          onSignOut: () => { void onSignOut(); },
+        })}
+      </>
+    );
+  }
+
   const button = (disabled: boolean): React.CSSProperties => ({
     width: '100%', minHeight: 44, padding: '12px 0', border: 0, borderRadius: 999, fontSize: 15, fontWeight: 600, color: '#fff',
     background: accent, opacity: disabled ? 0.5 : 1, cursor: disabled ? 'default' : 'pointer',
@@ -242,22 +293,20 @@ export function PasskeyGate({ apiUrl, org, appName, userKey, getIdToken, onSignO
             <path d="M8 11V7a4 4 0 0 1 8 0v4" />
           </svg>
         </div>
-        <h1 id="proslot-passkey-title" style={{ margin: '0 0 8px', fontSize: 22, fontWeight: 700, color: C.ink }}>{firstTime ? 'Set up a passkey' : 'Confirm it’s you'}</h1>
+        <h1 id="proslot-passkey-title" style={{ margin: '0 0 8px', fontSize: 22, fontWeight: 700, color: C.ink }}>{title}</h1>
         <p style={{ margin: '0 0 20px', fontSize: 14, lineHeight: 1.5, color: C.soft }}>
-          {firstTime
-            ? reason || `${appName}’s admin pages hold families’ information, so each sign-in is confirmed with a passkey. Use Face ID, Touch ID, or your phone’s fingerprint or PIN. Nothing is typed.`
-            : `Use your passkey (Face ID, Touch ID, or your phone’s fingerprint or PIN) to continue. You’ll be asked again after ${status.maxAgeHours} hours or when you next sign in.`}
+          {message}
         </p>
-        {!supported && <p role="alert" style={{ margin: '0 0 14px', padding: 12, borderRadius: 12, fontSize: 13, color: C.error, background: C.errorBg }}>This browser can’t use passkeys. Open this page in Safari, Chrome or Edge.</p>}
+        {!supported && <p role="alert" style={{ margin: '0 0 14px', padding: 12, borderRadius: 12, fontSize: 13, color: C.error, background: C.errorBg }}>{unsupported}</p>}
         {error && <p role="alert" style={{ margin: '0 0 14px', padding: 12, borderRadius: 12, fontSize: 13, color: C.error, background: C.errorBg }}>{error}</p>}
         {needsFreshSignIn ? (
           <>
-            <p style={{ margin: '0 0 14px', fontSize: 14, color: C.ink }}>For safety, setting up your first passkey needs a fresh sign-in.</p>
+            <p style={{ margin: '0 0 14px', fontSize: 14, color: C.ink }}>{freshSignIn}</p>
             <button type="button" onClick={() => { void onSignInAgain(); }} style={button(false)}>Sign in again</button>
           </>
         ) : (
-          <button type="button" data-testid="passkey-gate-action" disabled={busy || !supported} onClick={() => { void run(firstTime ? 'enroll' : 'verify'); }} style={button(busy || !supported)}>
-            {busy ? 'Waiting for your passkey…' : firstTime ? 'Set up passkey' : 'Use passkey'}
+          <button type="button" data-testid="passkey-gate-action" disabled={busy || !supported} onClick={act} style={button(busy || !supported)}>
+            {actionLabel}
           </button>
         )}
         <button type="button" onClick={() => { void onSignOut(); }} style={{ marginTop: 14, minHeight: 44, background: 'none', border: 0, fontSize: 13, color: C.soft, textDecoration: 'underline', cursor: 'pointer' }}>
